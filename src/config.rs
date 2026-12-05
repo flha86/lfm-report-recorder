@@ -40,6 +40,8 @@ pub struct Config {
     /// Seitliche Drehung der F7-Kamera vor dem Neigen (px, positiv = rechts)
     pub f7_yaw_px: i32,
     pub f7_back_ms: u64,
+    /// F7-Kamera von Hand einstellen (Hinweisfenster) statt automatisch
+    pub f7_manual: bool,
     pub focus_acc: bool,
     pub hud_page: String,
     /// Play/Pause im Replay (einzige Replay-Taste in ACC)
@@ -76,9 +78,10 @@ impl Default for Config {
             standings_toggle: false,
             free_click_y: 0.35,
             top_f7: true,
-            f7_mouse_px: 3000,
-            f7_yaw_px: 300,
-            f7_back_ms: 1500,
+            f7_mouse_px: 4000,
+            f7_yaw_px: 650,
+            f7_back_ms: 3000,
+            f7_manual: false,
             focus_acc: true,
             hud_page: String::new(),
             key_play_pause: crate::keys::KeyCombo::default(),

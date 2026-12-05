@@ -40,6 +40,8 @@ pub struct Plan {
     /// Seitliche Drehung vor dem Neigen (px, positiv = rechts)
     pub f7_yaw_px: i32,
     pub f7_back_ms: u64,
+    /// F7-Kamera nicht automatisch einrichten, sondern Hinweisfenster zeigen
+    pub f7_manual: bool,
     pub focus_acc: bool,
     pub hud_page: Option<String>,
     pub obs_host: String,
@@ -70,6 +72,10 @@ pub struct Progress {
     pub steps: usize,
     pub log: Vec<String>,
     pub output_path: Option<String>,
+    /// Hinweisfenster, auf dessen Bestätigung der Ablauf wartet
+    pub prompt: Option<String>,
+    /// Antwort aus dem Hinweisfenster: Some(true) = OK, Some(false) = Abbrechen
+    pub prompt_answer: Option<bool>,
 }
 
 pub struct Job {
@@ -350,6 +356,48 @@ pub fn setup_f7_camera(mouse_px: i32, yaw_px: i32, back_ms: u64, free_click_y: f
     keys::click_free_area(free_click_y);
 }
 
+/// Zeigt ein Hinweisfenster (über die Oberfläche) und wartet auf OK. Abbrechen beendet die Aufnahme.
+fn ask_user(p: &Mutex<Progress>, c: &AtomicBool, text: &str) -> Result<(), String> {
+    {
+        let mut g = p.lock().unwrap();
+        g.prompt = Some(text.to_string());
+        g.prompt_answer = None;
+    }
+    let result = loop {
+        if c.load(Ordering::SeqCst) {
+            break Err("vom Benutzer abgebrochen".to_string());
+        }
+        let answer = p.lock().unwrap().prompt_answer;
+        match answer {
+            Some(true) => break Ok(()),
+            Some(false) => break Err("vom Benutzer abgebrochen".to_string()),
+            None => thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    let mut g = p.lock().unwrap();
+    g.prompt = None;
+    g.prompt_answer = None;
+    result
+}
+
+/// Startet ein angehaltenes Replay nur mit Enter (keine Pfeiltasten, damit eine eingestellte
+/// freie Kamera nicht verschoben wird). Der erste Tastendruck aktiviert die Leiste auf „Play“.
+fn play_with_enter(acc: &AccClient, gap_ms: u64, c: &AtomicBool) -> Result<bool, String> {
+    for _ in 0..3 {
+        let t1 = acc.snapshot().realtime.current_time_ms();
+        sleep_cancellable(Duration::from_millis(400), c)?;
+        let t2 = acc.snapshot().realtime.current_time_ms();
+        if t2 - t1 > 150.0 {
+            return Ok(true);
+        }
+        bar::enter(gap_ms);
+        sleep_cancellable(Duration::from_millis(300), c)?;
+    }
+    let t1 = acc.snapshot().realtime.current_time_ms();
+    sleep_cancellable(Duration::from_millis(400), c)?;
+    Ok(acc.snapshot().realtime.current_time_ms() - t1 > 150.0)
+}
+
 /// Stellt sicher, dass das Replay vorwärts läuft – sonst Play/Pause drücken.
 fn ensure_playing(acc: &AccClient, key: &crate::keys::KeyCombo, use_bar: bool, gap_ms: u64, log: &dyn Fn(String), c: &AtomicBool) -> Result<(), String> {
     for attempt in 0..2 {
@@ -512,7 +560,7 @@ fn run(
             // Vor der ersten Sicht werden die Standings (TAB) als eigener Abschnitt gezeigt
             let tab_lead_ms = if i == 0 && plan.standings_tab_s > 0.0 { plan.standings_tab_s * 1000.0 } else { 0.0 };
             // Die F7-Kamera einzurichten dauert etwas: Vorlauf entsprechend verlängern
-            let f7_lead_ms = if view.f7 { plan.f7_back_ms as f32 + 1500.0 } else { 0.0 };
+            let f7_lead_ms = if view.f7 && !plan.f7_manual { plan.f7_back_ms as f32 + 1500.0 } else { 0.0 };
             let replay_from = (start_ms - tab_lead_ms - preroll_ms - f7_lead_ms).max(0.0);
             let duration = end_ms - replay_from + 1500.0;
             let base = if use_sequence {
@@ -550,15 +598,39 @@ fn run(
                     }
                 }
             }
-            ensure_playing(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, log, c)?;
-            if use_sequence || view.f7 {
-                // Nach Bedienung der Leiste: sofort ins Bild klicken, damit die Leiste die Tastatur abgibt
+            if view.f7 && plan.f7_manual {
+                // Replay anhalten, Benutzer stellt die freie Kamera selbst ein, danach weiter
+                if !pause_replay(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, c)? {
+                    log("  ⚠ Replay ließ sich nicht anhalten".into());
+                }
+                log("  Warte auf das Einstellen der freien Kamera (F7) …".into());
+                ask_user(
+                    p,
+                    c,
+                    "Freie Kamera (F7) für die Sicht von oben einstellen:\n\n\
+                     1. In ACC F7 drücken\n\
+                     2. Mit gehaltener linker Maustaste nach unten schauen\n\
+                     3. Mit den Pfeiltasten die Höhe einstellen\n\n\
+                     Das Replay ist angehalten. Mit OK setzt das Tool die Aufnahme fort.",
+                )?;
+                keys::focus_acc();
+                sleep_cancellable(Duration::from_millis(400), c)?;
+                if !play_with_enter(acc, plan.bar_gap_ms, c)? {
+                    log("  ⚠ Replay läuft nach dem Einstellen nicht weiter".into());
+                }
                 keys::click_free_area(plan.free_click_y);
                 sleep_cancellable(Duration::from_millis(300), c)?;
-            }
-            if view.f7 {
-                setup_f7_camera(plan.f7_mouse_px, plan.f7_yaw_px, plan.f7_back_ms, plan.free_click_y);
-                log("  F7-Kamera von oben eingerichtet".into());
+            } else {
+                ensure_playing(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, log, c)?;
+                if use_sequence || view.f7 {
+                    // Nach Bedienung der Leiste: sofort ins Bild klicken, damit die Leiste die Tastatur abgibt
+                    keys::click_free_area(plan.free_click_y);
+                    sleep_cancellable(Duration::from_millis(300), c)?;
+                }
+                if view.f7 {
+                    setup_f7_camera(plan.f7_mouse_px, plan.f7_yaw_px, plan.f7_back_ms, plan.free_click_y);
+                    log("  F7-Kamera von oben eingerichtet".into());
+                }
             }
 
             let mut just_started = false;
@@ -889,6 +961,7 @@ mod sim {
             f7_mouse_px: 3000,
             f7_yaw_px: 0,
             f7_back_ms: 1500,
+            f7_manual: false,
             focus_acc: false,
             hud_page: None,
             obs_host: "127.0.0.1".into(),

@@ -156,6 +156,17 @@ impl App {
             app.session = Some(sess);
         }
         #[cfg(debug_assertions)]
+        if std::env::var("LFMRR_PROMPT").is_ok() {
+            app.job = Some(Job {
+                progress: Arc::new(std::sync::Mutex::new(recorder::Progress {
+                    running: true,
+                    prompt: Some("Freie Kamera (F7) für die Sicht von oben einstellen:\n\n1. In ACC F7 drücken\n2. Mit gehaltener linker Maustaste nach unten schauen\n3. Mit den Pfeiltasten die Höhe einstellen\n\nDas Replay ist angehalten. Mit OK setzt das Tool die Aufnahme fort.".into()),
+                    ..Default::default()
+                })),
+                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            });
+        }
+        #[cfg(debug_assertions)]
         if let Ok(t) = std::env::var("LFMRR_TAB") {
             app.tab = match t.as_str() {
                 "settings" => Tab::Settings,
@@ -433,6 +444,7 @@ impl App {
             f7_mouse_px: self.cfg.f7_mouse_px,
             f7_yaw_px: self.cfg.f7_yaw_px,
             f7_back_ms: self.cfg.f7_back_ms,
+            f7_manual: self.cfg.f7_manual,
             focus_acc: self.cfg.focus_acc,
             hud_page: if self.cfg.hud_page.is_empty() { None } else { Some(self.cfg.hud_page.clone()) },
             obs_host: self.cfg.obs_host.clone(),
@@ -758,6 +770,8 @@ impl eframe::App for App {
                 });
             });
 
+        self.prompt_window(ctx);
+
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG))
             .show(ctx, |ui| {
@@ -777,10 +791,64 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Falls ein Hinweisfenster offen ist: als Abbruch werten
+        if let Some(j) = &self.job {
+            j.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         self.cfg.save();
         if let Some(a) = &self.acc {
             a.disconnect();
         }
+    }
+}
+
+/// Position des Hinweisfensters: links oben, seitlich versetzt (im Debug-Build per LFMRR_PX änderbar)
+fn prompt_pos() -> [f32; 2] {
+    #[cfg(debug_assertions)]
+    if let Some(x) = std::env::var("LFMRR_PX").ok().and_then(|v| v.parse().ok()) {
+        return [x, 60.0];
+    }
+    [40.0, 140.0]
+}
+
+impl App {
+    /// Hinweisfenster während der Aufnahme (immer im Vordergrund, seitlich versetzt), z. B. für die F7-Kamera.
+    fn prompt_window(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.job else { return };
+        let progress = job.progress.clone();
+        let text = progress.lock().unwrap().prompt.clone();
+        let Some(text) = text else { return };
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("lfmrr_prompt"),
+            egui::ViewportBuilder::default()
+                .with_title("LFM Report Recorder – Bitte einstellen")
+                .with_always_on_top()
+                .with_inner_size([440.0, 300.0])
+                .with_resizable(false)
+                .with_position(prompt_pos()),
+            |ctx, _class| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(theme::CARD).inner_margin(egui::Margin::same(20)))
+                    .show(ctx, |ui| {
+                        theme::tag(ui, "", "Freie Kamera einstellen");
+                        ui.add_space(8.0);
+                        ui.add(egui::Label::new(RichText::new(&text).color(TEXT)).wrap());
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if theme::primary_button(ui, "OK – weiter", true).clicked() {
+                                progress.lock().unwrap().prompt_answer = Some(true);
+                            }
+                            if ui.button("Abbrechen").clicked() {
+                                progress.lock().unwrap().prompt_answer = Some(false);
+                            }
+                        });
+                    });
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    // Schließen über das X: wie Abbrechen
+                    progress.lock().unwrap().prompt_answer = Some(false);
+                }
+            },
+        );
     }
 }
 
@@ -1180,6 +1248,15 @@ impl App {
                 ui.radio_value(&mut self.cfg.top_f7, false, "ACC-Kamera");
             });
             if self.cfg.top_f7 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.radio_value(&mut self.cfg.f7_manual, false, "Automatisch einrichten");
+                    ui.radio_value(&mut self.cfg.f7_manual, true, "Selbst einstellen (Hinweisfenster)");
+                });
+            }
+            if self.cfg.top_f7 && self.cfg.f7_manual {
+                theme::hint(ui, "Vor der Sicht von oben hält das Tool das Replay an und zeigt ein Fenster, das immer im Vordergrund bleibt. Du stellst die freie Kamera in ACC selbst ein und bestätigst mit OK – danach läuft die Aufnahme weiter.");
+            }
+            if self.cfg.top_f7 && !self.cfg.f7_manual {
                 theme::hint(ui, "Das Tool drückt F7, neigt die Kamera mit gehaltener linker Maustaste ganz nach unten und fährt sie mit gehaltenem Pfeil runter aus dem Auto nach oben. Die Haltedauer bestimmt die Höhe.");
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Höhe: Pfeil runter halten").color(MUTED));
