@@ -16,6 +16,8 @@ pub struct View {
     pub camera: String,
     /// Eigenes Fahrzeug (ACC: Shift+Pfeil hoch springt direkt dorthin)
     pub is_own: bool,
+    /// Freie Kamera (F7) von oben statt einer ACC-Kamera
+    pub f7: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -33,6 +35,9 @@ pub struct Plan {
     pub standings_toggle: bool,
     /// Höhe des Klicks ins freie Bild (Anteil der Fensterhöhe von oben)
     pub free_click_y: f32,
+    /// F7-Kamera: Mausbewegung nach unten (px) und wie lange „zurück“ (Pfeil runter) gehalten wird
+    pub f7_mouse_px: i32,
+    pub f7_back_ms: u64,
     pub focus_acc: bool,
     pub hud_page: Option<String>,
     pub obs_host: String,
@@ -309,6 +314,24 @@ pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, c: &AtomicBoo
     Ok(false)
 }
 
+/// Freie Kamera (F7) von oben: F7 drücken, per Maus senkrecht nach unten neigen
+/// (ACC begrenzt die Neigung selbst) und mit gehaltenem Pfeil runter aus dem Auto nach oben fahren.
+pub fn setup_f7_camera(mouse_px: i32, back_ms: u64) {
+    keys::tap(keys::SCAN_F7);
+    thread::sleep(Duration::from_millis(400));
+    let steps = (mouse_px.abs() / 50).max(1);
+    for _ in 0..steps {
+        keys::mouse_move(0, 50);
+        thread::sleep(Duration::from_millis(8));
+    }
+    thread::sleep(Duration::from_millis(200));
+    if back_ms > 0 {
+        keys::key_down(keys::SCAN_DOWN);
+        thread::sleep(Duration::from_millis(back_ms));
+        keys::key_up(keys::SCAN_DOWN);
+    }
+}
+
 /// Stellt sicher, dass das Replay vorwärts läuft – sonst Play/Pause drücken.
 fn ensure_playing(acc: &AccClient, key: &crate::keys::KeyCombo, use_bar: bool, gap_ms: u64, log: &dyn Fn(String), c: &AtomicBool) -> Result<(), String> {
     for attempt in 0..2 {
@@ -439,21 +462,27 @@ fn run(
             ));
 
             // 1. Fahrzeug + Kamera setzen (mit Prüfung)
-            let cam = (view.camera_set.as_str(), view.camera.as_str());
+            let cam_pair = (view.camera_set.as_str(), view.camera.as_str());
+            // Bei der F7-Kamera keine ACC-Kamera setzen
+            let cam = if view.f7 { None } else { Some(cam_pair) };
             let accepted = if plan.keyboard_only {
                 None
             } else {
-                focus_car(acc, view.car_index, Some(cam), c)?
+                focus_car(acc, view.car_index, cam, c)?
             };
             match accepted {
                 Some(v) if v != view.car_index => log(format!("  Fokus gesetzt (ACC akzeptiert Index {v})")),
                 Some(_) => {}
                 None => {
                     if plan.keyboard_only && focus_by_bar(acc, view.car_index, view.is_own, plan.bar_gap_ms, c)? {
-                        acc.change_focus(None, Some(cam))?;
+                        if cam.is_some() {
+                            acc.change_focus(None, cam)?;
+                        }
                     } else if plan.use_bar && !plan.keyboard_only && focus_by_bar(acc, view.car_index, view.is_own, plan.bar_gap_ms, c)? {
                         log("  Fokus über die Replay-Leiste gesetzt".into());
-                        acc.change_focus(None, Some(cam))?;
+                        if cam.is_some() {
+                            acc.change_focus(None, cam)?;
+                        }
                     } else {
                         log(format!("  ⚠ ACC hat den Fokus nicht auf Index {} gewechselt", view.car_index));
                     }
@@ -464,12 +493,14 @@ fn run(
             // 2. Zurück zum Startpunkt (mit Vorlauf)
             // Vor der ersten Sicht werden die Standings (TAB) als eigener Abschnitt gezeigt
             let tab_lead_ms = if i == 0 && plan.standings_tab_s > 0.0 { plan.standings_tab_s * 1000.0 } else { 0.0 };
-            let replay_from = (start_ms - tab_lead_ms - preroll_ms).max(0.0);
+            // Die F7-Kamera einzurichten dauert etwas: Vorlauf entsprechend verlängern
+            let f7_lead_ms = if view.f7 { plan.f7_back_ms as f32 + 1500.0 } else { 0.0 };
+            let replay_from = (start_ms - tab_lead_ms - preroll_ms - f7_lead_ms).max(0.0);
             let duration = end_ms - replay_from + 1500.0;
             let base = if use_sequence {
                 None
             } else {
-                seek_replay(acc, replay_from, duration, car_for_replay, cam, seek_base, c)?
+                seek_replay(acc, replay_from, duration, car_for_replay, cam.unwrap_or(("", "")), seek_base, c)?
             };
             match base {
                 Some(b) => {
@@ -479,7 +510,7 @@ fn run(
                     seek_base = Some(b);
                     // Fokus/Kamera nach dem Sprung erneut setzen (ACC setzt beim Instant Replay teils zurück)
                     sleep_cancellable(Duration::from_millis(200), c)?;
-                    acc.change_focus(Some(car_for_replay as u16), Some(cam))?;
+                    acc.change_focus(Some(car_for_replay as u16), cam)?;
                 }
                 None => {
                     if !use_sequence {
@@ -496,14 +527,20 @@ fn run(
                         return Err(format!("ACC ist nicht zum Startpunkt {} zurückgesprungen", fmt_time(replay_from)));
                     }
                     // Kamera wieder setzen (Leiste kann sie verändern)
-                    acc.change_focus(None, Some(cam))?;
+                    if cam.is_some() {
+                        acc.change_focus(None, cam)?;
+                    }
                 }
             }
             ensure_playing(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, log, c)?;
-            if use_sequence {
+            if use_sequence || view.f7 {
                 // Nach Bedienung der Leiste: sofort ins Bild klicken, damit die Leiste die Tastatur abgibt
                 keys::click_free_area(plan.free_click_y);
                 sleep_cancellable(Duration::from_millis(300), c)?;
+            }
+            if view.f7 {
+                setup_f7_camera(plan.f7_mouse_px, plan.f7_back_ms);
+                log("  F7-Kamera von oben eingerichtet".into());
             }
 
             let mut just_started = false;
@@ -818,6 +855,7 @@ mod sim {
                 camera_set: "Drivable".into(),
                 camera: "FarChase".into(),
                 is_own: false,
+                f7: false,
             })
             .collect();
         let plan = Plan {
@@ -830,6 +868,8 @@ mod sim {
             standings_tab_s: 0.5,
             standings_toggle: false,
             free_click_y: 0.35,
+            f7_mouse_px: 3000,
+            f7_back_ms: 1500,
             focus_acc: false,
             hud_page: None,
             obs_host: "127.0.0.1".into(),

@@ -90,7 +90,7 @@ mod imp {
         key_up(scan);
     }
 
-    fn mouse_move(dx: i32, dy: i32) {
+    pub fn mouse_move(dx: i32, dy: i32) {
         let i = [INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
@@ -158,6 +158,7 @@ mod imp {
     pub fn key_up(_scan: u16) {}
     pub fn tap(_scan: u16) {}
     pub fn nudge_mouse() {}
+    pub fn mouse_move(_dx: i32, _dy: i32) {}
     pub fn click_free_area(_y_ratio: f32) -> bool {
         true
     }
@@ -167,6 +168,10 @@ pub use imp::*;
 
 /// Scancode der TAB-Taste (Standings-Übersicht in ACC)
 pub const SCAN_TAB: u16 = 0x0F;
+/// F7 (freie Kamera in ACC)
+pub const SCAN_F7: u16 = 0x41;
+/// Pfeil runter (erweiterte Taste)
+pub const SCAN_DOWN: u16 = 0x150;
 
 pub const SCAN_CTRL: u16 = 0x1D;
 pub const SCAN_SHIFT: u16 = 0x2A;

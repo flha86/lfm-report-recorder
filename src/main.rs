@@ -260,7 +260,8 @@ impl App {
         }
         if self.top_view {
             if let Some(r) = self.reported {
-                v.push((format!("Verursacher: {} – von oben (optional)", self.driver_name(r)), r, self.cfg.cam_top.clone()));
+                let cam = if self.cfg.top_f7 { "F7".to_string() } else { self.cfg.cam_top.clone() };
+                v.push((format!("Verursacher: {} – von oben (optional)", self.driver_name(r)), r, cam));
             }
         }
         // Doppelte Sichten entfernen
@@ -416,7 +417,8 @@ impl App {
             let Some(idx) = resolve_car(acc_state, &self.manual_map, rn) else { continue };
             let (set, c) = split_cam(&cam);
             let is_own = self.me == Some(rn);
-            views.push(View { label, car_index: idx, camera_set: set, camera: c, is_own });
+            let f7 = cam == "F7";
+            views.push(View { label, car_index: idx, camera_set: set, camera: c, is_own, f7 });
         }
         let plan = Plan {
             incident_ms: acc_state.realtime.current_time_ms(),
@@ -428,6 +430,8 @@ impl App {
             standings_tab_s: self.cfg.standings_tab_s,
             standings_toggle: self.cfg.standings_toggle,
             free_click_y: self.cfg.free_click_y,
+            f7_mouse_px: self.cfg.f7_mouse_px,
+            f7_back_ms: self.cfg.f7_back_ms,
             focus_acc: self.cfg.focus_acc,
             hud_page: if self.cfg.hud_page.is_empty() { None } else { Some(self.cfg.hud_page.clone()) },
             obs_host: self.cfg.obs_host.clone(),
@@ -1170,7 +1174,31 @@ impl App {
             theme::field_label(ui, "Cockpit (Lenkrad sichtbar)");
             camera_combo(ui, "cam_cockpit", &mut self.cfg.cam_cockpit, acc);
             theme::field_label(ui, "Von oben (optional)");
-            camera_combo(ui, "cam_top", &mut self.cfg.cam_top, acc);
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut self.cfg.top_f7, true, "F7 – freie Kamera senkrecht von oben");
+                ui.radio_value(&mut self.cfg.top_f7, false, "ACC-Kamera");
+            });
+            if self.cfg.top_f7 {
+                theme::hint(ui, "Das Tool drückt F7, neigt die Kamera per Maus ganz nach unten und fährt sie mit gehaltenem Pfeil runter aus dem Auto nach oben. Die Haltedauer bestimmt die Höhe.");
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Höhe: Pfeil runter halten").color(MUTED));
+                    ui.add(egui::DragValue::new(&mut self.cfg.f7_back_ms).range(0..=10000).speed(20).suffix(" ms"));
+                    ui.label(RichText::new("Maus nach unten").color(MUTED));
+                    ui.add(egui::DragValue::new(&mut self.cfg.f7_mouse_px).range(200..=20000).speed(50).suffix(" px"));
+                    let (px, ms, click_y) = (self.cfg.f7_mouse_px, self.cfg.f7_back_ms, self.cfg.free_click_y);
+                    if ui.button("Test").on_hover_text("Holt ACC nach vorn und richtet die F7-Kamera auf das Auto im Fokus ein").clicked() {
+                        self.run_replay_test("F7-Kamera", move |_| {
+                            keys::click_free_area(click_y);
+                            std::thread::sleep(Duration::from_millis(300));
+                            recorder::setup_f7_camera(px, ms);
+                            "F7 + Maus + Pfeil runter gesendet – passt die Höhe?".into()
+                        });
+                    }
+                });
+                self.test_result_ui(ui);
+            } else {
+                camera_combo(ui, "cam_top", &mut self.cfg.cam_top, acc);
+            }
         });
 
         // -------------------------------------------------------- Ablauf

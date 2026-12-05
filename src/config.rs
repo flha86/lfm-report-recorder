@@ -34,6 +34,10 @@ pub struct Config {
     pub standings_toggle: bool,
     /// Klick ins freie Bild zum Ausblenden der Replay-Leiste: Höhe als Anteil der Fensterhöhe
     pub free_click_y: f32,
+    /// Sicht von oben mit der freien Kamera (F7) statt cam_top
+    pub top_f7: bool,
+    pub f7_mouse_px: i32,
+    pub f7_back_ms: u64,
     pub focus_acc: bool,
     pub hud_page: String,
     /// Play/Pause im Replay (einzige Replay-Taste in ACC)
@@ -69,6 +73,9 @@ impl Default for Config {
             standings_tab_s: 3.0,
             standings_toggle: false,
             free_click_y: 0.35,
+            top_f7: true,
+            f7_mouse_px: 3000,
+            f7_back_ms: 1500,
             focus_acc: true,
             hud_page: String::new(),
             key_play_pause: crate::keys::KeyCombo::default(),
