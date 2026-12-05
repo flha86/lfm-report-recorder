@@ -27,6 +27,8 @@ pub struct Plan {
     pub preroll_s: f32,
     pub pause_between_views: bool,
     pub standings_tab_s: f32,
+    /// TAB schaltet die Standings um (an/aus) statt nur solange gehalten
+    pub standings_toggle: bool,
     pub focus_acc: bool,
     pub hud_page: Option<String>,
     pub obs_host: String,
@@ -45,7 +47,7 @@ impl Plan {
         self.before_s + self.after_s
     }
     pub fn total_len_s(&self) -> f32 {
-        self.clip_len_s() * self.views.len() as f32
+        self.clip_len_s() * self.views.len() as f32 + self.standings_tab_s
     }
 }
 
@@ -444,7 +446,9 @@ fn run(
             let car_for_replay = accepted.unwrap_or(view.car_index) as i32;
 
             // 2. Zurück zum Startpunkt (mit Vorlauf)
-            let replay_from = (start_ms - preroll_ms).max(0.0);
+            // Vor der ersten Sicht werden die Standings (TAB) als eigener Abschnitt gezeigt
+            let tab_lead_ms = if i == 0 && plan.standings_tab_s > 0.0 { plan.standings_tab_s * 1000.0 } else { 0.0 };
+            let replay_from = (start_ms - tab_lead_ms - preroll_ms).max(0.0);
             let duration = end_ms - replay_from + 1500.0;
             let base = if use_sequence {
                 None
@@ -481,22 +485,45 @@ fn run(
             }
             ensure_playing(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, log, c)?;
 
+            let mut just_started = false;
+            if tab_lead_ms > 0.0 {
+                // Standings-Abschnitt: Aufnahme beginnt TAB-Dauer vor dem Ausschnitt
+                let tab_start = start_ms - tab_lead_ms;
+                if !wait_replay_time(acc, tab_start, Duration::from_secs_f32(plan.preroll_s + 6.0), c)? {
+                    log("  ⚠ Startpunkt nicht erreicht – Replay läuft nicht weiter?".into());
+                }
+                obs.start_record()?;
+                recording = true;
+                just_started = true;
+                log(format!("  REC: OBS-Aufnahme gestartet – Standings (TAB) für {:.1} s", plan.standings_tab_s));
+                if plan.standings_toggle {
+                    keys::tap(keys::SCAN_TAB);
+                } else {
+                    keys::key_down(keys::SCAN_TAB);
+                }
+                let shown = wait_replay_time(acc, start_ms, Duration::from_secs_f32(plan.standings_tab_s + 3.0), c)?;
+                if plan.standings_toggle {
+                    keys::tap(keys::SCAN_TAB);
+                } else {
+                    keys::key_up(keys::SCAN_TAB);
+                }
+                if !shown {
+                    log("  ⚠ Replay-Zeit lief während der Standings nicht weiter".into());
+                }
+            }
+
             let synced = wait_replay_time(acc, start_ms, Duration::from_secs_f32(plan.preroll_s + 6.0), c)?;
             if !synced {
                 log("  ⚠ Startpunkt nicht erreicht – Replay läuft nicht weiter?".into());
             }
 
             // Aufnahme starten bzw. fortsetzen
-            if !recording {
+            if just_started {
+                // läuft bereits seit den Standings
+            } else if !recording {
                 obs.start_record()?;
                 recording = true;
                 log("  REC: OBS-Aufnahme gestartet".into());
-                if plan.standings_tab_s > 0.0 && i == 0 {
-                    // Standings kurz zu Beginn einblenden (Guideline: Übersicht muss sichtbar sein)
-                    keys::key_down(keys::SCAN_TAB);
-                    sleep_cancellable(Duration::from_secs_f32(plan.standings_tab_s), c)?;
-                    keys::key_up(keys::SCAN_TAB);
-                }
             } else if can_pause {
                 if let Err(e) = obs.resume_record() {
                     log(format!("  ⚠ Fortsetzen fehlgeschlagen ({e}) – nehme durchgehend auf"));
@@ -726,7 +753,8 @@ mod sim {
             views,
             preroll_s: 1.0,
             pause_between_views: true,
-            standings_tab_s: 0.0,
+            standings_tab_s: 0.5,
+            standings_toggle: false,
             focus_acc: false,
             hud_page: None,
             obs_host: "127.0.0.1".into(),

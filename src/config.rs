@@ -30,6 +30,8 @@ pub struct Config {
 
     pub pause_between_views: bool,
     pub standings_tab_s: f32,
+    /// TAB schaltet die Standings um (statt halten)
+    pub standings_toggle: bool,
     pub focus_acc: bool,
     pub hud_page: String,
     /// Play/Pause im Replay (einzige Replay-Taste in ACC)
@@ -63,6 +65,7 @@ impl Default for Config {
             cam_top: "Helicam/Helicam".into(),
             pause_between_views: true,
             standings_tab_s: 3.0,
+            standings_toggle: false,
             focus_acc: true,
             hud_page: String::new(),
             key_play_pause: crate::keys::KeyCombo::default(),

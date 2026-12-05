@@ -486,6 +486,7 @@ impl App {
             preroll_s: self.cfg.preroll_s.max(1.0),
             pause_between_views: self.cfg.pause_between_views,
             standings_tab_s: self.cfg.standings_tab_s,
+            standings_toggle: self.cfg.standings_toggle,
             focus_acc: self.cfg.focus_acc,
             hud_page: if self.cfg.hud_page.is_empty() { None } else { Some(self.cfg.hud_page.clone()) },
             obs_host: self.cfg.obs_host.clone(),
@@ -895,7 +896,7 @@ impl eframe::App for App {
                 // -------------------------------------------------------- Plan
                 let views = self.planned_views();
                 let clip = self.cfg.before_s + self.cfg.after_s;
-                let total = clip * views.len() as f32;
+                let total = clip * views.len() as f32 + if views.is_empty() { 0.0 } else { self.cfg.standings_tab_s };
                 let missing: Vec<String> = views
                     .iter()
                     .filter(|(_, rn, _)| resolve_car(&acc, &self.manual_map, *rn).is_none())
@@ -1114,7 +1115,27 @@ impl App {
             ui.label("Standings (TAB) zu Beginn:");
             ui.add(egui::DragValue::new(&mut self.cfg.standings_tab_s).range(0.0..=10.0).speed(0.1).suffix(" s"));
         });
-        ui.label(RichText::new("0 = aus (z. B. wenn die Standings ohnehin dauerhaft sichtbar sind)").weak());
+        ui.label(RichText::new("Werden vor der ersten Sicht als eigener Abschnitt gezeigt. 0 = aus").weak());
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.cfg.standings_toggle, false, "TAB halten");
+            ui.radio_value(&mut self.cfg.standings_toggle, true, "TAB an/aus (einmal drücken)");
+            let toggle = self.cfg.standings_toggle;
+            let secs = self.cfg.standings_tab_s.max(1.0);
+            if ui.button("Test").on_hover_text("Holt ACC nach vorn und blendet die Standings ein und wieder aus").clicked() {
+                self.run_replay_test("Standings (TAB)", move |_| {
+                    if toggle {
+                        keys::tap(keys::SCAN_TAB);
+                        std::thread::sleep(Duration::from_secs_f32(secs));
+                        keys::tap(keys::SCAN_TAB);
+                    } else {
+                        keys::key_down(keys::SCAN_TAB);
+                        std::thread::sleep(Duration::from_secs_f32(secs));
+                        keys::key_up(keys::SCAN_TAB);
+                    }
+                    "TAB gesendet – waren die Standings zu sehen?".into()
+                });
+            }
+        });
         ui.checkbox(&mut self.cfg.focus_acc, "ACC-Fenster vor dem Start in den Vordergrund holen");
         ui.horizontal(|ui| {
             ui.label("HUD-Seite setzen:");
