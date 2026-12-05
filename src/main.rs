@@ -1089,6 +1089,9 @@ impl App {
 }
 
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
+/// Offizielle ACC Reporting-Guideline (verlinkt in der LFM-FAQ)
+const GUIDELINE_URL: &str = "https://drive.google.com/file/d/13kz8WVGOGjbKvZv7in6232_IgYrWa41U/view";
+const LFM_FAQ_URL: &str = "https://lowfuelmotorsport.com/faq?tab=faq";
 
 /// Zeigt CHANGELOG.md an: „## Version“ wird zur Karte, „- “ zu Aufzählungspunkten.
 fn changelog_ui(ui: &mut egui::Ui) {
@@ -1125,6 +1128,15 @@ fn changelog_ui(ui: &mut egui::Ui) {
 fn guideline_ui(ui: &mut egui::Ui) {
     theme::section(ui, "", "LFM Reporting-Guideline (ACC)", |ui| {
         theme::hint(ui, "Die wichtigsten Punkte für einen gültigen Report. Das Tool kümmert sich um Sichten, Standings, Länge und Wiedergabe x1 – Upload und Formular bleiben bei dir.");
+        ui.horizontal_wrapped(|ui| {
+            if outline_button(ui, "ACC Reporting-Guideline öffnen (PDF)", true).on_hover_text(GUIDELINE_URL).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(GUIDELINE_URL));
+            }
+            if small_button(ui, "LFM-FAQ zu Reports").on_hover_text(LFM_FAQ_URL).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(LFM_FAQ_URL));
+            }
+        });
+        theme::hint(ui, "Maßgeblich ist immer die offizielle Guideline von LFM – die Punkte unten sind eine Kurzfassung.");
         for t in [
             "Nur ein Vorfall pro Report, ein einziges Video.",
             "Standings-Übersicht sichtbar oder am Anfang kurz eingeblendet (TAB).",
