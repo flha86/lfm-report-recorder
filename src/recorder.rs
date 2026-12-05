@@ -595,7 +595,51 @@ fn run(
             log(format!("OBS-Aufnahme beendet (unvollständig): {path}"));
         }
     }
+    // Replay nach der Aufnahme anhalten (gespeichertes Replay über Tastatur/Leiste;
+    // in einer Live-Session endet das Instant Replay von selbst)
+    if use_sequence {
+        let no_cancel = AtomicBool::new(false);
+        match pause_replay(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, &no_cancel) {
+            Ok(true) => log("Replay angehalten".into()),
+            Ok(false) => log("⚠ Replay konnte nicht angehalten werden".into()),
+            Err(e) => log(format!("⚠ Replay anhalten: {e}")),
+        }
+    }
     result
+}
+
+/// Hält das Replay an (Play/Pause-Taste oder „Pause“ in der Replay-Leiste) und prüft, ob die Zeit steht.
+pub fn pause_replay(
+    acc: &AccClient,
+    key: &crate::keys::KeyCombo,
+    use_bar: bool,
+    gap_ms: u64,
+    free_click_y: f32,
+    c: &AtomicBool,
+) -> Result<bool, String> {
+    let running = |c: &AtomicBool| -> Result<bool, String> {
+        let t1 = acc.snapshot().realtime.current_time_ms();
+        sleep_cancellable(Duration::from_millis(400), c)?;
+        let t2 = acc.snapshot().realtime.current_time_ms();
+        Ok((t2 - t1).abs() > 100.0)
+    };
+    for _ in 0..2 {
+        if !running(c)? {
+            return Ok(true);
+        }
+        if !key.is_empty() {
+            key.tap(60);
+        } else if use_bar {
+            bar::goto(bar::PAUSE, gap_ms);
+            bar::enter(gap_ms);
+            // Leiste wieder ausblenden
+            crate::keys::click_free_area(free_click_y);
+        } else {
+            return Ok(false);
+        }
+        sleep_cancellable(Duration::from_millis(300), c)?;
+    }
+    Ok(!running(c)?)
 }
 
 pub fn fmt_time(ms: f32) -> String {
