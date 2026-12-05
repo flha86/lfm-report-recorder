@@ -13,6 +13,7 @@ use acc::{AccClient, AccConfig, AccState};
 use config::{Config, split_cam};
 use eframe::egui::{self, Color32, RichText};
 use lfm::{LfmDriver, LfmSession};
+
 use recorder::{Job, Plan, View, fmt_time};
 use std::sync::mpsc::{Receiver, channel};
 use std::collections::HashMap;
@@ -57,6 +58,11 @@ struct App {
     acc_list_last_request: Instant,
     /// Manuelle Zuordnung Startnummer -> ACC-Fahrzeugindex (über den Fokus in ACC)
     manual_map: HashMap<i32, u16>,
+    /// Wartet auf einen Tastendruck für die Play/Pause-Belegung
+    capturing_key: bool,
+    /// Ergebnis des letzten Replay-Tests (Diagnose)
+    test_result: Arc<std::sync::Mutex<String>>,
+    test_focus_idx: i32,
 
     me: Option<i32>,
     reported: Option<i32>,
@@ -89,6 +95,9 @@ impl App {
             acc_list_pending: None,
             acc_list_last_request: Instant::now(),
             manual_map: HashMap::new(),
+            capturing_key: false,
+            test_result: Arc::new(std::sync::Mutex::new(String::new())),
+            test_focus_idx: -1,
             me: None,
             reported: None,
             third_party: false,
@@ -306,6 +315,125 @@ impl App {
         self.lfm_status = "Lese Fahrzeugliste aus ACC …".into();
     }
 
+    /// Führt einen Replay-Test im Hintergrund aus: ACC in den Vordergrund, Aktion, Vorher/Nachher vergleichen.
+    fn run_replay_test(&self, name: &'static str, action: impl FnOnce(&AccClient) -> String + Send + 'static) {
+        let Some(acc) = self.acc.clone() else { return };
+        let out = self.test_result.clone();
+        *out.lock().unwrap() = format!("{name}: läuft …");
+        std::thread::spawn(move || {
+            keys::focus_acc();
+            std::thread::sleep(Duration::from_millis(400));
+            let before = acc.snapshot().realtime;
+            let msg = action(&acc);
+            std::thread::sleep(Duration::from_millis(800));
+            let after = acc.snapshot().realtime;
+            *out.lock().unwrap() = format!(
+                "{name}: {msg}\nZeit {} → {}  ·  Fokus {} → {}  ·  Replay-Zeit {:.0} ms / Session-Zeit {:.0} ms",
+                fmt_time(before.current_time_ms()),
+                fmt_time(after.current_time_ms()),
+                before.focused_car_index,
+                after.focused_car_index,
+                after.replay_session_time_ms,
+                after.session_time_ms
+            );
+        });
+    }
+
+    fn replay_control_ui(&mut self, ui: &mut egui::Ui, acc: &AccState) {
+        ui.strong("Replay-Steuerung (gespeicherte Replays)");
+        ui.label(RichText::new("Wird nur genutzt, wenn ACC die direkten Befehle nicht annimmt. Bei jedem Test wird ACC kurz in den Vordergrund geholt.").weak());
+        ui.horizontal(|ui| {
+            ui.label("Play/Pause:");
+            let txt = if self.capturing_key { "Taste drücken … (Esc = Abbruch)".to_string() } else { self.cfg.key_play_pause.label() };
+            if ui.button(txt).on_hover_text("Klicken und dann die Taste drücken, die in ACC Play/Pause ist").clicked() {
+                self.capturing_key = true;
+            }
+            if ui.add_enabled(!self.cfg.key_play_pause.is_empty(), egui::Button::new("Test")).clicked() {
+                let k = self.cfg.key_play_pause.clone();
+                self.run_replay_test("Play/Pause", move |_| {
+                    k.tap(60);
+                    "Taste gesendet".into()
+                });
+            }
+        });
+        ui.checkbox(&mut self.cfg.use_replay_bar, "Replay per Tastatur steuern: Leiste (Pfeile + Enter) für −5 s/Play, Shift+Pfeile für Autowechsel");
+        ui.horizontal(|ui| {
+            ui.label("Pause zwischen Tastendrücken:");
+            ui.add(egui::DragValue::new(&mut self.cfg.bar_gap_ms).range(30..=500).suffix(" ms"));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Leiste testen:");
+            let gap = self.cfg.bar_gap_ms;
+            if ui.button("−5 Seconds").clicked() {
+                self.run_replay_test("Leiste −5 s", move |_| {
+                    recorder::bar::goto(recorder::bar::MINUS5, gap);
+                    recorder::bar::enter(gap);
+                    "Pfeile + Enter gesendet".into()
+                });
+            }
+            if ui.button("Nächstes Auto (Shift+Rechts)").clicked() {
+                self.run_replay_test("Nächstes Auto", move |_| {
+                    recorder::bar::next_car(gap);
+                    "Shift+Pfeil rechts gesendet".into()
+                });
+            }
+            if ui.button("Eigenes Auto (Shift+Hoch)").clicked() {
+                self.run_replay_test("Eigenes Auto", move |_| {
+                    recorder::bar::own_car(gap);
+                    "Shift+Pfeil hoch gesendet".into()
+                });
+            }
+            if ui.button("Pause/Play").clicked() {
+                self.run_replay_test("Leiste Pause", move |_| {
+                    recorder::bar::goto(recorder::bar::PAUSE, gap);
+                    recorder::bar::enter(gap);
+                    "Pfeile + Enter gesendet".into()
+                });
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.strong("Direkte ACC-Befehle testen");
+        if self.test_focus_idx < 0 {
+            self.test_focus_idx = acc.realtime.focused_car_index.max(0);
+        }
+        ui.horizontal(|ui| {
+            ui.label("Fokus auf Index:");
+            ui.add(egui::DragValue::new(&mut self.test_focus_idx).range(0..=2000));
+            if ui.add_enabled(acc.connected, egui::Button::new("Test")).on_hover_text("Probiert den Index so und ±1000").clicked() {
+                let idx = self.test_focus_idx as u16;
+                self.run_replay_test("Fokus", move |a| {
+                    let c = std::sync::atomic::AtomicBool::new(false);
+                    match recorder::focus_car(a, idx, None, &c) {
+                        Ok(Some(v)) => format!("✔ ACC hat gewechselt (akzeptiert Index {v})"),
+                        Ok(None) => "✖ kein Wechsel".into(),
+                        Err(e) => e,
+                    }
+                });
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Replay-Sprung 15 s zurück:");
+            if ui.add_enabled(acc.connected, egui::Button::new("Test")).on_hover_text("Probiert Replay-Zeit und Session-Zeit als Basis").clicked() {
+                self.run_replay_test("Replay-Sprung", move |a| {
+                    let c = std::sync::atomic::AtomicBool::new(false);
+                    let rt = a.snapshot().realtime;
+                    let target = rt.current_time_ms() - 15000.0;
+                    let cam = (rt.camera_set.clone(), rt.camera.clone());
+                    match recorder::seek_replay(a, target, 20000.0, rt.focused_car_index.max(0), (&cam.0, &cam.1), None, &c) {
+                        Ok(Some(b)) => format!("✔ Sprung funktioniert ({b:?}-Zeit)"),
+                        Ok(None) => "✖ kein Sprung".into(),
+                        Err(e) => e,
+                    }
+                });
+            }
+        });
+        let r = self.test_result.lock().unwrap().clone();
+        if !r.is_empty() {
+            ui.monospace(r);
+        }
+    }
+
     fn test_obs(&mut self) {
         let (h, p, pw) = (self.cfg.obs_host.clone(), self.cfg.obs_port, self.cfg.obs_password.clone());
         let (tx, rx) = channel();
@@ -344,6 +472,9 @@ impl App {
             obs_host: self.cfg.obs_host.clone(),
             obs_port: self.cfg.obs_port,
             obs_password: self.cfg.obs_password.clone(),
+            key_play_pause: self.cfg.key_play_pause.clone(),
+            use_bar: self.cfg.use_replay_bar,
+            bar_gap_ms: self.cfg.bar_gap_ms,
         };
         self.cfg.save();
         self.job = Some(Job::start(plan, acc));
@@ -533,6 +664,21 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
         ctx.request_repaint_after(Duration::from_millis(100));
+        if self.capturing_key {
+            let pressed = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+            });
+            if let Some((key, m)) = pressed {
+                self.capturing_key = false;
+                if key != egui::Key::Escape {
+                    self.cfg.key_play_pause = keys::KeyCombo { ctrl: m.ctrl, shift: m.shift, alt: m.alt, key: key.name().to_string() };
+                    self.cfg.save();
+                }
+            }
+        }
         let acc = self.acc_state();
         let running = self.job.as_ref().map(|j| j.progress.lock().unwrap().running).unwrap_or(false);
 
@@ -928,6 +1074,9 @@ impl App {
         ui.horizontal(|ui| camera_combo(ui, "cam_cockpit", &mut self.cfg.cam_cockpit, acc));
         ui.label("Von oben (optional):");
         ui.horizontal(|ui| camera_combo(ui, "cam_top", &mut self.cfg.cam_top, acc));
+
+        ui.separator();
+        self.replay_control_ui(ui, acc);
 
         ui.separator();
         ui.strong("Ablauf");

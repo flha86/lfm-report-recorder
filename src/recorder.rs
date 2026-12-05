@@ -32,6 +32,10 @@ pub struct Plan {
     pub obs_host: String,
     pub obs_port: u16,
     pub obs_password: String,
+    pub key_play_pause: crate::keys::KeyCombo,
+    /// Fallback über die Replay-Leiste von ACC (Pfeiltasten + Enter)
+    pub use_bar: bool,
+    pub bar_gap_ms: u64,
 }
 
 impl Plan {
@@ -105,6 +109,214 @@ fn sleep_cancellable(d: Duration, c: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
+/// Setzt Fokus und Kamera und prüft, ob ACC den Fokus wirklich gewechselt hat.
+/// ACC meldet Fahrzeuge in gespeicherten Replays als 1000 + Index – deshalb werden beide Schreibweisen probiert.
+/// Rückgabe: der Index, den ACC akzeptiert hat.
+pub fn focus_car(acc: &AccClient, idx: u16, camera: Option<(&str, &str)>, c: &AtomicBool) -> Result<Option<u16>, String> {
+    let mut variants = vec![idx];
+    if idx >= 1000 {
+        variants.push(idx - 1000);
+    } else {
+        variants.push(idx + 1000);
+    }
+    for v in variants {
+        acc.change_focus(Some(v), camera)?;
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(900) {
+            check_cancel(c)?;
+            let f = acc.snapshot().realtime.focused_car_index;
+            if f == idx as i32 || f == v as i32 {
+                return Ok(Some(v));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    // Kamera trotzdem setzen
+    if camera.is_some() {
+        acc.change_focus(None, camera)?;
+    }
+    Ok(None)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SeekBase {
+    /// Startzeit in Replay-Zeit
+    Replay,
+    /// Startzeit in Session-Zeit (so rechnet das Kunos-SDK)
+    Session,
+}
+
+/// Fordert ein Instant Replay ab `target_ms` (Replay-Zeit) an und prüft, ob ACC zurückspringt.
+/// Probiert beide Zeitbasen; `preferred` wird zuerst versucht.
+pub fn seek_replay(
+    acc: &AccClient,
+    target_ms: f32,
+    duration_ms: f32,
+    car_index: i32,
+    camera: (&str, &str),
+    preferred: Option<SeekBase>,
+    c: &AtomicBool,
+) -> Result<Option<SeekBase>, String> {
+    let order = match preferred {
+        Some(SeekBase::Session) => [SeekBase::Session, SeekBase::Replay],
+        _ => [SeekBase::Replay, SeekBase::Session],
+    };
+    for base in order {
+        let rt = acc.snapshot().realtime;
+        let now = rt.current_time_ms();
+        let start = match base {
+            SeekBase::Replay => target_ms,
+            SeekBase::Session => {
+                if !rt.replay_playing || (rt.session_time_ms - rt.replay_session_time_ms).abs() < 500.0 {
+                    continue; // gleiche Zeitbasis, schon probiert
+                }
+                target_ms + (rt.session_time_ms - rt.replay_session_time_ms)
+            }
+        };
+        acc.instant_replay(start.max(0.0), duration_ms, car_index, camera.0, camera.1)?;
+        // Erfolg: Replay-Zeit springt deutlich zurück in die Nähe des Ziels
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(2500) {
+            check_cancel(c)?;
+            let rt2 = acc.snapshot().realtime;
+            let cur = rt2.current_time_ms();
+            if rt2.replay_playing && cur < now - 1500.0 && (cur - target_ms).abs() < 8000.0 {
+                return Ok(Some(base));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    Ok(None)
+}
+
+/// Steuerung der Replay-Leiste in ACC über Pfeiltasten + Enter.
+/// Reihenfolge der Schaltflächen (von links): Quit, Reverse, HUD, Results, −5 s, Pause, +5 s,
+/// Speed <, Speed >, Car <, Car >, Kamera hoch, Kamera runter.
+pub mod bar {
+    use crate::keys::{KeyCombo, scancode};
+    use std::thread;
+    use std::time::Duration;
+
+    pub const MINUS5: i32 = 4;
+    pub const PAUSE: i32 = 5;
+    pub const PLUS5: i32 = 6;
+    pub const CAR_PREV: i32 = 9;
+    pub const CAR_NEXT: i32 = 10;
+    pub const LAST: i32 = 12;
+
+    fn key(name: &str) -> KeyCombo {
+        debug_assert!(scancode(name).is_some());
+        KeyCombo { key: name.into(), ..Default::default() }
+    }
+
+    /// Fährt ganz nach rechts (erster Tastendruck aktiviert die Leiste auf „Pause“) und dann zur Zielposition.
+    pub fn goto(target: i32, gap_ms: u64) {
+        let right = key("Right");
+        let left = key("Left");
+        for _ in 0..(LAST + 4) {
+            right.tap(30);
+            thread::sleep(Duration::from_millis(gap_ms));
+        }
+        for _ in 0..(LAST - target) {
+            left.tap(30);
+            thread::sleep(Duration::from_millis(gap_ms));
+        }
+    }
+
+    /// Shift+Pfeil rechts: nächstes Auto (Shift+links: vorheriges, Shift+hoch: eigenes Auto)
+    pub fn next_car(gap_ms: u64) {
+        KeyCombo { shift: true, key: "Right".into(), ..Default::default() }.tap(40);
+        thread::sleep(Duration::from_millis(gap_ms));
+    }
+
+    pub fn own_car(gap_ms: u64) {
+        KeyCombo { shift: true, key: "Up".into(), ..Default::default() }.tap(40);
+        thread::sleep(Duration::from_millis(gap_ms));
+    }
+
+    pub fn enter(gap_ms: u64) {
+        key("Enter").tap(40);
+        thread::sleep(Duration::from_millis(gap_ms));
+    }
+}
+
+/// Fallback: Fahrzeuge mit Shift+Pfeil rechts durchschalten, bis ACC das Ziel fokussiert.
+pub fn focus_by_bar(acc: &AccClient, idx: u16, gap_ms: u64, c: &AtomicBool) -> Result<bool, String> {
+    let matches = |f: i32| f == idx as i32 || f == idx as i32 + 1000 || f + 1000 == idx as i32;
+    if matches(acc.snapshot().realtime.focused_car_index) {
+        return Ok(true);
+    }
+    let first = acc.snapshot().realtime.focused_car_index;
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(first);
+    for i in 0..100 {
+        check_cancel(c)?;
+        bar::next_car(gap_ms);
+        sleep_cancellable(Duration::from_millis(200), c)?;
+        let f = acc.snapshot().realtime.focused_car_index;
+        if matches(f) {
+            return Ok(true);
+        }
+        if i == 2 && f == first {
+            return Err("Shift+Pfeil rechts wechselt das Auto nicht – ist ACC im Vordergrund?".into());
+        }
+        if !seen.insert(f) {
+            break; // einmal komplett durchgeschaltet
+        }
+    }
+    Ok(false)
+}
+
+/// Fallback: „−5 Seconds“ der Replay-Leiste drücken, bis die Replay-Zeit vor `target_ms` liegt.
+pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, c: &AtomicBool) -> Result<bool, String> {
+    if acc.snapshot().realtime.current_time_ms() <= target_ms {
+        return Ok(true);
+    }
+    bar::goto(bar::MINUS5, gap_ms);
+    for i in 0..400 {
+        check_cancel(c)?;
+        let before = acc.snapshot().realtime.current_time_ms();
+        bar::enter(gap_ms);
+        sleep_cancellable(Duration::from_millis(250), c)?;
+        let now = acc.snapshot().realtime.current_time_ms();
+        if now <= target_ms {
+            return Ok(true);
+        }
+        if i == 0 && now > before - 2500.0 {
+            return Err("Replay-Leiste: „−5 Seconds“ hat die Zeit nicht zurückgesetzt (Auswahl falsch?)".into());
+        }
+    }
+    Ok(false)
+}
+
+/// Stellt sicher, dass das Replay vorwärts läuft – sonst Play/Pause drücken.
+fn ensure_playing(acc: &AccClient, key: &crate::keys::KeyCombo, use_bar: bool, gap_ms: u64, log: &dyn Fn(String), c: &AtomicBool) -> Result<(), String> {
+    for attempt in 0..2 {
+        let t1 = acc.snapshot().realtime.current_time_ms();
+        sleep_cancellable(Duration::from_millis(500), c)?;
+        let t2 = acc.snapshot().realtime.current_time_ms();
+        if t2 - t1 > 200.0 {
+            return Ok(());
+        }
+        if !key.is_empty() {
+            if attempt == 0 {
+                log(format!("  Replay steht – drücke {}", key.label()));
+            }
+            key.tap(60);
+        } else if use_bar {
+            if attempt == 0 {
+                log("  Replay steht – drücke Play in der Replay-Leiste".into());
+            }
+            bar::goto(bar::PAUSE, gap_ms);
+            bar::enter(gap_ms);
+        } else {
+            log("  ⚠ Replay steht – Play/Pause-Taste festlegen oder Replay-Leiste aktivieren".into());
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
 /// Wartet, bis ACC das neue Replay gestartet hat (Replay-Zeit springt vor `before_ms`).
 fn wait_rewind(acc: &AccClient, before_ms: f32, timeout: Duration, c: &AtomicBool) -> Result<bool, String> {
     let start = Instant::now();
@@ -168,7 +380,7 @@ fn run(
         return Err("OBS nimmt bereits auf – bitte die laufende Aufnahme zuerst beenden".into());
     }
 
-    if plan.focus_acc {
+    if plan.focus_acc || plan.use_bar {
         if keys::focus_acc() {
             log("ACC-Fenster in den Vordergrund geholt".into());
         } else {
@@ -182,6 +394,8 @@ fn run(
     }
 
     let mut can_pause = plan.pause_between_views;
+    let mut seek_base: Option<SeekBase> = None;
+    let mut use_sequence = false;
     let mut recording = false;
 
     let result = (|| -> Result<String, String> {
@@ -201,37 +415,64 @@ fn run(
                 view.camera
             ));
 
-            // Replay mit Vorlauf starten
+            // 1. Fahrzeug + Kamera setzen (mit Prüfung)
+            let cam = (view.camera_set.as_str(), view.camera.as_str());
+            let accepted = focus_car(acc, view.car_index, Some(cam), c)?;
+            match accepted {
+                Some(v) if v != view.car_index => log(format!("  Fokus gesetzt (ACC akzeptiert Index {v})")),
+                Some(_) => {}
+                None => {
+                    if plan.use_bar && focus_by_bar(acc, view.car_index, plan.bar_gap_ms, c)? {
+                        log("  Fokus über die Replay-Leiste gesetzt".into());
+                        acc.change_focus(None, Some(cam))?;
+                    } else {
+                        log(format!("  ⚠ ACC hat den Fokus nicht auf Index {} gewechselt", view.car_index));
+                    }
+                }
+            }
+            let car_for_replay = accepted.unwrap_or(view.car_index) as i32;
+
+            // 2. Zurück zum Startpunkt (mit Vorlauf)
             let replay_from = (start_ms - preroll_ms).max(0.0);
             let duration = end_ms - replay_from + 1500.0;
-            acc.instant_replay(
-                replay_from,
-                duration,
-                view.car_index as i32,
-                &view.camera_set,
-                &view.camera,
-            )?;
-            let requested = Instant::now();
-            // Fokus/Kamera zusätzlich explizit setzen (falls ACC die Startkamera ignoriert)
-            sleep_cancellable(Duration::from_millis(250), c)?;
-            acc.change_focus(
-                Some(view.car_index),
-                Some((&view.camera_set, &view.camera)),
-            )?;
+            let base = if use_sequence {
+                None
+            } else {
+                seek_replay(acc, replay_from, duration, car_for_replay, cam, seek_base, c)?
+            };
+            match base {
+                Some(b) => {
+                    if seek_base.is_none() && b == SeekBase::Session {
+                        log("  Replay-Sprung über Session-Zeit".into());
+                    }
+                    seek_base = Some(b);
+                    // Fokus/Kamera nach dem Sprung erneut setzen (ACC setzt beim Instant Replay teils zurück)
+                    sleep_cancellable(Duration::from_millis(200), c)?;
+                    acc.change_focus(Some(car_for_replay as u16), Some(cam))?;
+                }
+                None => {
+                    if !use_sequence {
+                        log("  ACC nimmt den Replay-Sprung nicht an – nutze die Replay-Leiste (−5 Seconds)".into());
+                        use_sequence = true;
+                    }
+                    if !plan.use_bar {
+                        return Err(format!(
+                            "ACC ist nicht zum Startpunkt {} zurückgesprungen. Replay-Leiste unter ⚙ Einstellungen aktivieren.",
+                            fmt_time(replay_from)
+                        ));
+                    }
+                    if !rewind_by_bar(acc, replay_from, plan.bar_gap_ms, c)? {
+                        return Err(format!("ACC ist nicht zum Startpunkt {} zurückgesprungen", fmt_time(replay_from)));
+                    }
+                    // Kamera wieder setzen (Leiste kann sie verändern)
+                    acc.change_focus(None, Some(cam))?;
+                }
+            }
+            ensure_playing(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, log, c)?;
 
-            // Erst warten, bis das neue Replay läuft (Zeit springt zurück), dann auf den Startpunkt
-            let rewound = wait_rewind(acc, start_ms - 100.0, Duration::from_secs(4), c)?;
-            let synced = rewound
-                && wait_replay_time(
-                    acc,
-                    start_ms,
-                    Duration::from_secs_f32(plan.preroll_s + 4.0),
-                    c,
-                )?;
+            let synced = wait_replay_time(acc, start_ms, Duration::from_secs_f32(plan.preroll_s + 6.0), c)?;
             if !synced {
-                log("  ⚠ Keine Replay-Zeit von ACC – nutze Zeitsteuerung".into());
-                let lead = Duration::from_secs_f32((start_ms - replay_from) / 1000.0);
-                sleep_cancellable(lead.saturating_sub(requested.elapsed()), c)?;
+                log("  ⚠ Startpunkt nicht erreicht – Replay läuft nicht weiter?".into());
             }
 
             // Aufnahme starten bzw. fortsetzen
@@ -325,6 +566,7 @@ mod sim {
             let mut replay_t0 = Instant::now();
             let mut buf = [0u8; 2048];
             let mut entry_requests = 0;
+            let mut focused: i32 = 0;
             loop {
                 if let Ok((n, from)) = sock.recv_from(&mut buf) {
                     peer = Some(from);
@@ -362,6 +604,9 @@ mod sim {
                                 sock.send_to(&p, from).unwrap();
                             }
                         }
+                        50 if buf[5] == 1 => {
+                            focused = u16::from_le_bytes([buf[6], buf[7]]) as i32;
+                        }
                         51 => {
                             let start = f32::from_le_bytes(buf[5..9].try_into().unwrap());
                             replay_base = start;
@@ -378,7 +623,7 @@ mod sim {
                     p.extend_from_slice(&[0, 0, 0, 0, 1, 1]);
                     p.extend_from_slice(&t.to_le_bytes());
                     p.extend_from_slice(&0f32.to_le_bytes());
-                    p.extend_from_slice(&0i32.to_le_bytes());
+                    p.extend_from_slice(&focused.to_le_bytes());
                     s(&mut p, "Drivable");
                     s(&mut p, "Chase");
                     s(&mut p, "Basic HUD");
@@ -476,6 +721,9 @@ mod sim {
             obs_host: "127.0.0.1".into(),
             obs_port,
             obs_password: String::new(),
+            key_play_pause: Default::default(),
+            use_bar: false,
+            bar_gap_ms: 80,
         };
         let job = Job::start(plan, acc.clone());
         let t = Instant::now();

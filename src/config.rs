@@ -32,6 +32,12 @@ pub struct Config {
     pub standings_tab_s: f32,
     pub focus_acc: bool,
     pub hud_page: String,
+    /// Play/Pause im Replay (einzige Replay-Taste in ACC)
+    pub key_play_pause: crate::keys::KeyCombo,
+    /// Fallback für gespeicherte Replays: Replay-Leiste per Pfeiltasten + Enter bedienen
+    pub use_replay_bar: bool,
+    /// Pause zwischen den Tastendrücken auf der Leiste (ms)
+    pub bar_gap_ms: u64,
 }
 
 impl Default for Config {
@@ -57,6 +63,9 @@ impl Default for Config {
             standings_tab_s: 3.0,
             focus_acc: true,
             hud_page: String::new(),
+            key_play_pause: crate::keys::KeyCombo::default(),
+            use_replay_bar: true,
+            bar_gap_ms: 80,
         }
     }
 }
