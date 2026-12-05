@@ -33,7 +33,7 @@ pub struct Plan {
     /// Ausschnitte: einer beim Einzelvorfall, mehrere bei Verhaltensfällen, eine Runde bei Blauer Flagge
     pub segments: Vec<Segment>,
     pub views: Vec<View>,
-    /// Wiedergabe-Tempo: so oft „Speed >“ in der Replay-Leiste (0 = x1; nur Blaue Flagge)
+    /// Wiedergabe-Tempo: so oft „Speed >“ in der Replay-Leiste (je +×1, 0 = ×1, max. 7 = ×8; nur Blaue Flagge)
     pub speed_steps: u32,
     /// Probelauf: alles abfahren, aber nichts aufnehmen
     pub dry_run: bool,
@@ -121,6 +121,19 @@ fn rename_recording(path: &str, stem: &str) -> Result<String, String> {
         thread::sleep(Duration::from_millis(250));
     }
     Err(last)
+}
+
+/// Tempo zurück auf ×1: erst Verfolgerkamera (Pfeiltasten gehen sonst an F7/Helicam), dann „Speed <“.
+fn reset_speed(acc: &AccClient, plan: &Plan) {
+    keys::focus_acc();
+    if !plan.nav_camera.1.is_empty() {
+        let _ = acc.change_focus(None, Some((plan.nav_camera.0.as_str(), plan.nav_camera.1.as_str())));
+        thread::sleep(Duration::from_millis(400));
+    }
+    // Ein Druck mehr als nötig schadet nicht (×1 ist das Minimum)
+    change_speed(plan.speed_steps.min(7) + 1, false, plan.bar_gap_ms);
+    keys::click_free_area(plan.free_click_y);
+    thread::sleep(Duration::from_millis(300));
 }
 
 /// Stellt das Wiedergabe-Tempo über die Replay-Leiste ein („Speed >“ bzw. „Speed <“ n-mal).
@@ -730,9 +743,12 @@ fn run(
             // Die F7-Kamera einzurichten dauert etwas: Vorlauf entsprechend verlängern
             let f7_lead_ms = if view.f7 && !plan.f7_manual { plan.f7_back_ms as f32 + 1500.0 } else { 0.0 };
             let replay_from = (start_ms - tab_lead_ms - preroll_ms - f7_lead_ms).max(0.0);
-            let duration = end_ms - replay_from + 1500.0;
+            // Bei beschleunigter Wiedergabe Puffer, damit das Instant Replay nicht endet, bevor das Tempo zurück auf ×1 steht
+            let duration = end_ms - replay_from + 1500.0 + if plan.speed_steps > 0 { 8000.0 * (1.0 + plan.speed_steps.min(7) as f32) } else { 0.0 };
             let cur_now = acc.snapshot().realtime.current_time_ms();
-            let ahead = cur_now <= replay_from && replay_from - cur_now < 15_000.0;
+            // Kurz voraus: in gespeicherten Replays einfach weiterlaufen lassen. Live (Instant Replay) wird
+            // immer neu gesprungen, sonst endet das laufende Instant Replay mittendrin.
+            let ahead = false && cur_now <= replay_from && replay_from - cur_now < 15_000.0;
             let base = if use_sequence || ahead {
                 None
             } else {
@@ -795,14 +811,20 @@ fn run(
                 sleep_cancellable(Duration::from_millis(300), c)?;
             } else {
                 ensure_playing(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, log, c)?;
-                if plan.speed_steps > 0 && use_sequence && !speed_applied {
-                    // Blaue Flagge: Wiedergabe beschleunigen (Guideline erlaubt das hier)
-                    change_speed(plan.speed_steps, true, plan.bar_gap_ms);
+                if plan.speed_steps > 0 && !speed_applied {
+                    // Blaue Flagge: Wiedergabe beschleunigen (Guideline erlaubt das hier).
+                    // Gespeichertes Replay: einmal für alle Sichten; Live: pro Sicht, danach sofort zurück auf ×1.
+                    keys::focus_acc();
+                    change_speed(plan.speed_steps.min(7), true, plan.bar_gap_ms);
                     speed_applied = true;
                     let t1 = acc.snapshot().realtime.current_time_ms();
                     sleep_cancellable(Duration::from_millis(1000), c)?;
                     let rate = (acc.snapshot().realtime.current_time_ms() - t1) / 1000.0;
                     log(format!("  Wiedergabe-Tempo ca. ×{rate:.1}"));
+                    if !use_sequence && !view.f7 {
+                        keys::click_free_area(plan.free_click_y);
+                        sleep_cancellable(Duration::from_millis(300), c)?;
+                    }
                 }
                 if use_sequence || view.f7 {
                     // Nach Bedienung der Leiste: sofort ins Bild klicken, damit die Leiste die Tastatur abgibt
@@ -884,6 +906,18 @@ fn run(
             if !reached {
                 log("  ⚠ Replay-Ende nicht erkannt – fahre fort".into());
             }
+            if speed_applied && !use_sequence {
+                // Live-Replay: vor dem Ende des Instant Replays zurück auf ×1, sonst geht das Replay kaputt
+                if can_pause && step < total_steps {
+                    let _ = obs.pause_record();
+                }
+                reset_speed(acc, plan);
+                speed_applied = false;
+                log("  Wiedergabe-Tempo zurück auf ×1".into());
+                if can_pause && step < total_steps {
+                    let _ = obs.resume_record();
+                }
+            }
 
             if step < total_steps && can_pause {
                 if let Err(e) = obs.pause_record() {
@@ -926,16 +960,17 @@ fn run(
     }
     // Replay nach der Aufnahme anhalten (gespeichertes Replay über Tastatur/Leiste;
     // in einer Live-Session endet das Instant Replay von selbst)
+    if speed_applied {
+        // Tempo muss vor dem Verlassen des Replays wieder auf ×1 stehen
+        reset_speed(acc, plan);
+        log("Wiedergabe-Tempo zurück auf ×1".into());
+    }
     if use_sequence {
         let no_cancel = AtomicBool::new(false);
         // Vor dem Anhalten zurück auf die Verfolgerkamera, sonst greifen die Pfeiltasten nicht in der Leiste
         if !plan.nav_camera.1.is_empty() {
             let _ = acc.change_focus(None, Some((plan.nav_camera.0.as_str(), plan.nav_camera.1.as_str())));
             thread::sleep(Duration::from_millis(400));
-        }
-        if speed_applied {
-            change_speed(plan.speed_steps, false, plan.bar_gap_ms);
-            log("Wiedergabe-Tempo zurück auf ×1".into());
         }
         match pause_replay(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, &no_cancel) {
             Ok(true) => log("Replay angehalten".into()),

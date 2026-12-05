@@ -466,9 +466,9 @@ impl App {
         }
     }
 
-    /// Wiedergabe-Faktor (Annahme: jede Stufe „Speed >“ verdoppelt das Tempo)
+    /// Wiedergabe-Faktor: ACC erhöht pro „Speed >“ um ×1 (×1 … ×8)
     fn speed_factor(&self) -> f32 {
-        if self.cfg.record_mode == "blue" { 2f32.powi(self.cfg.blue_speed_steps as i32) } else { 1.0 }
+        if self.cfg.record_mode == "blue" { 1.0 + self.cfg.blue_speed_steps.min(7) as f32 } else { 1.0 }
     }
 
     /// Dateiname ohne Endung, z. B. Report_352579_S1_#44-Mustermann_07-18
@@ -1204,10 +1204,10 @@ impl App {
                 } else {
                     ui.vertical(|ui| {
                         theme::field_label(ui, "Wiedergabe-Tempo");
-                        ui.horizontal(|ui| {
-                            ui.add(egui::DragValue::new(&mut self.cfg.blue_speed_steps).range(0..=3).prefix("„Speed >“ × "));
-                            ui.label(RichText::new(format!("≈ ×{:.0}", self.speed_factor())).color(MUTED));
-                        });
+                        let mut factor = self.cfg.blue_speed_steps.min(7) + 1;
+                        if ui.add(egui::DragValue::new(&mut factor).range(1..=8).prefix("×")).changed() {
+                            self.cfg.blue_speed_steps = factor.clamp(1, 8) - 1;
+                        }
                     });
                 }
             });
