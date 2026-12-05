@@ -42,6 +42,8 @@ pub struct Plan {
     pub f7_back_ms: u64,
     /// F7-Kamera nicht automatisch einrichten, sondern Hinweisfenster zeigen
     pub f7_manual: bool,
+    /// Kamera, mit der die Replay-Leiste bedient wird (Verfolgerkamera)
+    pub nav_camera: (String, String),
     pub focus_acc: bool,
     pub hud_page: Option<String>,
     pub obs_host: String,
@@ -569,6 +571,15 @@ fn run(
             let cam_pair = (view.camera_set.as_str(), view.camera.as_str());
             // Bei der F7-Kamera keine ACC-Kamera setzen
             let cam = if view.f7 { None } else { Some(cam_pair) };
+            // Die Replay-Leiste lässt sich nur mit einer normalen Fahrzeugkamera per Tastatur bedienen
+            // (F7 und Helicam fangen die Pfeiltasten ab). Daher erst mit der Verfolgerkamera
+            // navigieren und die Kamera der Sicht erst kurz vor der Aufnahme setzen.
+            let nav = (plan.nav_camera.0.as_str(), plan.nav_camera.1.as_str());
+            let has_nav = !plan.nav_camera.1.is_empty();
+            if use_sequence && has_nav {
+                acc.change_focus(None, Some(nav))?;
+                sleep_cancellable(Duration::from_millis(300), c)?;
+            }
             let accepted = if plan.keyboard_only {
                 None
             } else {
@@ -579,8 +590,8 @@ fn run(
                 Some(_) => {}
                 None => {
                     if plan.keyboard_only && focus_by_bar(acc, view.car_index, view.is_own, plan.bar_gap_ms, c)? {
-                        if cam.is_some() {
-                            acc.change_focus(None, cam)?;
+                        if has_nav {
+                            acc.change_focus(None, Some(nav))?;
                         }
                     } else if plan.use_bar && !plan.keyboard_only && focus_by_bar(acc, view.car_index, view.is_own, plan.bar_gap_ms, c)? {
                         log("  Fokus über die Replay-Leiste gesetzt".into());
@@ -630,9 +641,9 @@ fn run(
                     if !rewind_by_bar(acc, replay_from, plan.bar_gap_ms, plan.free_click_y, c)? {
                         return Err(format!("ACC ist nicht zum Startpunkt {} zurückgesprungen", fmt_time(replay_from)));
                     }
-                    // Kamera wieder setzen (Leiste kann sie verändern)
-                    if cam.is_some() {
-                        acc.change_focus(None, cam)?;
+                    // Navigationskamera wieder setzen (Leiste kann sie verändern)
+                    if has_nav {
+                        acc.change_focus(None, Some(nav))?;
                     }
                 }
             }
@@ -668,6 +679,10 @@ fn run(
                 if view.f7 {
                     setup_f7_camera(plan.f7_mouse_px, plan.f7_yaw_px, plan.f7_back_ms, plan.free_click_y);
                     log("  F7-Kamera von oben eingerichtet".into());
+                } else if use_sequence && cam.is_some() {
+                    // Jetzt erst die Kamera der Sicht setzen (z. B. Helicam, Cockpit)
+                    acc.change_focus(None, cam)?;
+                    sleep_cancellable(Duration::from_millis(200), c)?;
                 }
             }
 
@@ -764,6 +779,11 @@ fn run(
     // in einer Live-Session endet das Instant Replay von selbst)
     if use_sequence {
         let no_cancel = AtomicBool::new(false);
+        // Vor dem Anhalten zurück auf die Verfolgerkamera, sonst greifen die Pfeiltasten nicht in der Leiste
+        if !plan.nav_camera.1.is_empty() {
+            let _ = acc.change_focus(None, Some((plan.nav_camera.0.as_str(), plan.nav_camera.1.as_str())));
+            thread::sleep(Duration::from_millis(400));
+        }
         match pause_replay(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, &no_cancel) {
             Ok(true) => log("Replay angehalten".into()),
             Ok(false) => log("⚠ Replay konnte nicht angehalten werden".into()),
@@ -1004,6 +1024,7 @@ mod sim {
             f7_yaw_px: 0,
             f7_back_ms: 1500,
             f7_manual: false,
+            nav_camera: (String::new(), String::new()),
             focus_acc: false,
             hud_page: None,
             obs_host: "127.0.0.1".into(),

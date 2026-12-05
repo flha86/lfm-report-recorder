@@ -445,6 +445,7 @@ impl App {
             f7_yaw_px: self.cfg.f7_yaw_px,
             f7_back_ms: self.cfg.f7_back_ms,
             f7_manual: self.cfg.f7_manual,
+            nav_camera: split_cam(&self.cfg.cam_chase),
             focus_acc: self.cfg.focus_acc,
             hud_page: if self.cfg.hud_page.is_empty() { None } else { Some(self.cfg.hud_page.clone()) },
             obs_host: self.cfg.obs_host.clone(),
