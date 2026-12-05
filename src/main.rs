@@ -476,7 +476,8 @@ impl App {
         for (label, rn, cam) in self.planned_views() {
             let Some(idx) = resolve_car(acc_state, &self.manual_map, rn) else { continue };
             let (set, c) = split_cam(&cam);
-            views.push(View { label, car_index: idx, camera_set: set, camera: c });
+            let is_own = self.me == Some(rn);
+            views.push(View { label, car_index: idx, camera_set: set, camera: c, is_own });
         }
         let plan = Plan {
             incident_ms: acc_state.realtime.current_time_ms(),
@@ -1133,6 +1134,24 @@ impl App {
                         keys::key_up(keys::SCAN_TAB);
                     }
                     "TAB gesendet – waren die Standings zu sehen?".into()
+                });
+            }
+            let gap = self.cfg.bar_gap_ms;
+            if ui.button("Test wie bei Aufnahme").on_hover_text("Bedient erst die Replay-Leiste (Auswahl auf Pause, ohne Enter), dann Maus kurz bewegen und TAB – so wie während der Aufnahme").clicked() {
+                self.run_replay_test("Standings nach Leiste", move |_| {
+                    recorder::bar::goto(recorder::bar::PAUSE, gap);
+                    std::thread::sleep(Duration::from_millis(300));
+                    keys::nudge_mouse();
+                    if toggle {
+                        keys::tap(keys::SCAN_TAB);
+                        std::thread::sleep(Duration::from_secs_f32(secs));
+                        keys::tap(keys::SCAN_TAB);
+                    } else {
+                        keys::key_down(keys::SCAN_TAB);
+                        std::thread::sleep(Duration::from_secs_f32(secs));
+                        keys::key_up(keys::SCAN_TAB);
+                    }
+                    "Leiste + TAB gesendet – waren die Standings zu sehen?".into()
                 });
             }
         });

@@ -14,6 +14,8 @@ pub struct View {
     pub car_index: u16,
     pub camera_set: String,
     pub camera: String,
+    /// Eigenes Fahrzeug (ACC: Shift+Pfeil hoch springt direkt dorthin)
+    pub is_own: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -245,10 +247,22 @@ pub mod bar {
 }
 
 /// Fallback: Fahrzeuge mit Shift+Pfeil rechts durchschalten, bis ACC das Ziel fokussiert.
-pub fn focus_by_bar(acc: &AccClient, idx: u16, gap_ms: u64, c: &AtomicBool) -> Result<bool, String> {
+pub fn focus_by_bar(acc: &AccClient, idx: u16, is_own: bool, gap_ms: u64, c: &AtomicBool) -> Result<bool, String> {
     let matches = |f: i32| f == idx as i32 || f == idx as i32 + 1000 || f + 1000 == idx as i32;
     if matches(acc.snapshot().realtime.focused_car_index) {
         return Ok(true);
+    }
+    if is_own {
+        // Eigenes Auto: Shift+Pfeil hoch statt durchschalten
+        bar::own_car(gap_ms);
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(1000) {
+            check_cancel(c)?;
+            if matches(acc.snapshot().realtime.focused_car_index) {
+                return Ok(true);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     }
     let first = acc.snapshot().realtime.focused_car_index;
     let mut seen = std::collections::HashSet::new();
@@ -433,9 +447,9 @@ fn run(
                 Some(v) if v != view.car_index => log(format!("  Fokus gesetzt (ACC akzeptiert Index {v})")),
                 Some(_) => {}
                 None => {
-                    if plan.keyboard_only && focus_by_bar(acc, view.car_index, plan.bar_gap_ms, c)? {
+                    if plan.keyboard_only && focus_by_bar(acc, view.car_index, view.is_own, plan.bar_gap_ms, c)? {
                         acc.change_focus(None, Some(cam))?;
-                    } else if plan.use_bar && !plan.keyboard_only && focus_by_bar(acc, view.car_index, plan.bar_gap_ms, c)? {
+                    } else if plan.use_bar && !plan.keyboard_only && focus_by_bar(acc, view.car_index, view.is_own, plan.bar_gap_ms, c)? {
                         log("  Fokus über die Replay-Leiste gesetzt".into());
                         acc.change_focus(None, Some(cam))?;
                     } else {
@@ -496,6 +510,8 @@ fn run(
                 recording = true;
                 just_started = true;
                 log(format!("  REC: OBS-Aufnahme gestartet – Standings (TAB) für {:.1} s", plan.standings_tab_s));
+                // Tastatur-Fokus der Replay-Leiste lösen, sonst landet TAB in der Leiste statt im Spiel
+                keys::nudge_mouse();
                 if plan.standings_toggle {
                     keys::tap(keys::SCAN_TAB);
                 } else {
@@ -744,6 +760,7 @@ mod sim {
                 car_index: st.car_index_for_race_number(*rn).unwrap(),
                 camera_set: "Drivable".into(),
                 camera: "FarChase".into(),
+                is_own: false,
             })
             .collect();
         let plan = Plan {

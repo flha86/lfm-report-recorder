@@ -6,8 +6,8 @@ mod imp {
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-        KEYEVENTF_SCANCODE, SendInput,
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+        KEYEVENTF_SCANCODE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowTextW, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
@@ -81,6 +81,25 @@ mod imp {
         thread::sleep(Duration::from_millis(60));
         key_up(scan);
     }
+
+    fn mouse_move(dx: i32, dy: i32) {
+        let i = [INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT { dx, dy, mouseData: 0, dwFlags: MOUSEEVENTF_MOVE, time: 0, dwExtraInfo: 0 },
+            },
+        }];
+        unsafe { SendInput(1, i.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+    }
+
+    /// Bewegt die Maus kurz hin und zurück. ACC wechselt dadurch von der Tastatur-Navigation der
+    /// Replay-Leiste in den Mausmodus, damit Tasten wie TAB wieder beim Spiel ankommen.
+    pub fn nudge_mouse() {
+        mouse_move(4, 0);
+        thread::sleep(Duration::from_millis(40));
+        mouse_move(-4, 0);
+        thread::sleep(Duration::from_millis(40));
+    }
 }
 
 #[cfg(not(windows))]
@@ -91,6 +110,7 @@ mod imp {
     pub fn key_down(_scan: u16) {}
     pub fn key_up(_scan: u16) {}
     pub fn tap(_scan: u16) {}
+    pub fn nudge_mouse() {}
 }
 
 pub use imp::*;
