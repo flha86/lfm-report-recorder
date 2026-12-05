@@ -210,7 +210,7 @@ pub fn seek_replay(
     Ok(None)
 }
 
-/// Steuerung der Replay-Leiste in ACC über Pfeiltasten + Enter.
+/// Steuerung der Replay-Leiste in ACC über Pfeiltasten + Enter (Position wird vom linken Rand gezählt).
 /// Reihenfolge der Schaltflächen (von links): Quit, Reverse, HUD, Results, −5 s, Pause, +5 s,
 /// Speed <, Speed >, Car <, Car >, Kamera hoch, Kamera runter.
 pub mod bar {
@@ -230,16 +230,18 @@ pub mod bar {
         KeyCombo { key: name.into(), ..Default::default() }
     }
 
-    /// Fährt ganz nach rechts (erster Tastendruck aktiviert die Leiste auf „Pause“) und dann zur Zielposition.
+    /// Fährt ganz nach links an den Rand („Quit Replay“, wird nie bestätigt) und zählt von dort nach
+    /// rechts zur Zielposition. Der erste Tastendruck aktiviert die Leiste auf „Pause“; von jeder
+    /// Position reichen LAST + 2 Schritte nach links sicher bis zum Rand.
     pub fn goto(target: i32, gap_ms: u64) {
         let right = key("Right");
         let left = key("Left");
-        for _ in 0..(LAST + 4) {
-            right.tap(30);
+        for _ in 0..(LAST + 2) {
+            left.tap(30);
             thread::sleep(Duration::from_millis(gap_ms));
         }
-        for _ in 0..(LAST - target) {
-            left.tap(30);
+        for _ in 0..target {
+            right.tap(30);
             thread::sleep(Duration::from_millis(gap_ms));
         }
     }
