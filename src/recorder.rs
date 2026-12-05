@@ -246,6 +246,21 @@ pub mod bar {
         }
     }
 
+    /// Ausweichweg über den rechten Rand (langsamer, aber robust): ganz nach rechts, dann mit
+    /// Pfeil links zur Zielposition.
+    pub fn goto_right(target: i32, gap_ms: u64) {
+        let right = key("Right");
+        let left = key("Left");
+        for _ in 0..(LAST + 4) {
+            right.tap(30);
+            thread::sleep(Duration::from_millis(gap_ms));
+        }
+        for _ in 0..(LAST - target) {
+            left.tap(30);
+            thread::sleep(Duration::from_millis(gap_ms));
+        }
+    }
+
     /// Shift+Pfeil rechts: nächstes Auto (Shift+links: vorheriges, Shift+hoch: eigenes Auto)
     pub fn next_car(gap_ms: u64) {
         KeyCombo { shift: true, key: "Right".into(), ..Default::default() }.tap(40);
@@ -303,25 +318,40 @@ pub fn focus_by_bar(acc: &AccClient, idx: u16, is_own: bool, gap_ms: u64, c: &At
 }
 
 /// Fallback: „−5 Seconds“ der Replay-Leiste drücken, bis die Replay-Zeit vor `target_ms` liegt.
-pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, c: &AtomicBool) -> Result<bool, String> {
+pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, free_click_y: f32, c: &AtomicBool) -> Result<bool, String> {
     if acc.snapshot().realtime.current_time_ms() <= target_ms {
         return Ok(true);
     }
-    bar::goto(bar::MINUS5, gap_ms);
-    for i in 0..400 {
-        check_cancel(c)?;
-        let before = acc.snapshot().realtime.current_time_ms();
-        bar::enter(gap_ms);
-        sleep_cancellable(Duration::from_millis(250), c)?;
-        let now = acc.snapshot().realtime.current_time_ms();
-        if now <= target_ms {
-            return Ok(true);
+    // Erster Versuch über den linken Rand (schnell), danach Leiste per Klick zurücksetzen und
+    // über den rechten Rand mit mehr Pause zwischen den Tasten (robust).
+    for attempt in 0..2 {
+        if attempt == 0 {
+            bar::goto(bar::MINUS5, gap_ms);
+        } else {
+            keys::click_free_area(free_click_y);
+            sleep_cancellable(Duration::from_millis(500), c)?;
+            bar::goto_right(bar::MINUS5, gap_ms + 40);
         }
-        if i == 0 && now > before - 2500.0 {
-            return Err("Replay-Leiste: „−5 Seconds“ hat die Zeit nicht zurückgesetzt (Auswahl falsch?)".into());
+        let mut worked = false;
+        for i in 0..400 {
+            check_cancel(c)?;
+            let before = acc.snapshot().realtime.current_time_ms();
+            bar::enter(gap_ms);
+            sleep_cancellable(Duration::from_millis(250), c)?;
+            let now = acc.snapshot().realtime.current_time_ms();
+            if now <= target_ms {
+                return Ok(true);
+            }
+            if i == 0 && now > before - 2500.0 {
+                break; // Auswahl stand nicht auf „−5 Seconds“
+            }
+            worked = true;
+        }
+        if worked {
+            return Ok(false);
         }
     }
-    Ok(false)
+    Err("Replay-Leiste: „−5 Seconds“ hat die Zeit nicht zurückgesetzt (Auswahl falsch?)".into())
 }
 
 /// Freie Kamera (F7) von oben: F7 drücken, mit gehaltener linker Maustaste im freien Bild
@@ -418,7 +448,13 @@ fn ensure_playing(acc: &AccClient, key: &crate::keys::KeyCombo, use_bar: bool, g
             if attempt == 0 {
                 log("  Replay steht – drücke Play in der Replay-Leiste".into());
             }
-            bar::goto(bar::PAUSE, gap_ms);
+            if attempt == 0 {
+                bar::goto(bar::PAUSE, gap_ms);
+            } else {
+                keys::click_free_area(0.35);
+                thread::sleep(Duration::from_millis(400));
+                bar::goto_right(bar::PAUSE, gap_ms + 40);
+            }
             bar::enter(gap_ms);
         } else {
             log("  ⚠ Replay steht – Play/Pause-Taste festlegen oder Replay-Leiste aktivieren".into());
@@ -591,7 +627,7 @@ fn run(
                             fmt_time(replay_from)
                         ));
                     }
-                    if !rewind_by_bar(acc, replay_from, plan.bar_gap_ms, c)? {
+                    if !rewind_by_bar(acc, replay_from, plan.bar_gap_ms, plan.free_click_y, c)? {
                         return Err(format!("ACC ist nicht zum Startpunkt {} zurückgesprungen", fmt_time(replay_from)));
                     }
                     // Kamera wieder setzen (Leiste kann sie verändern)
@@ -752,14 +788,18 @@ pub fn pause_replay(
         let t2 = acc.snapshot().realtime.current_time_ms();
         Ok((t2 - t1).abs() > 100.0)
     };
-    for _ in 0..2 {
+    for attempt in 0..3 {
         if !running(c)? {
             return Ok(true);
         }
-        if !key.is_empty() {
+        if !key.is_empty() && attempt == 0 {
             key.tap(60);
         } else if use_bar {
-            bar::goto(bar::PAUSE, gap_ms);
+            if attempt <= 1 {
+                bar::goto(bar::PAUSE, gap_ms);
+            } else {
+                bar::goto_right(bar::PAUSE, gap_ms + 40);
+            }
             bar::enter(gap_ms);
             // Leiste wieder ausblenden
             crate::keys::click_free_area(free_click_y);
