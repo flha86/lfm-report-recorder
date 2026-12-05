@@ -38,6 +38,8 @@ pub struct Config {
     pub use_replay_bar: bool,
     /// Pause zwischen den Tastendrücken auf der Leiste (ms)
     pub bar_gap_ms: u64,
+    /// "auto" | "keys" | "api"
+    pub replay_mode: String,
 }
 
 impl Default for Config {
@@ -66,6 +68,7 @@ impl Default for Config {
             key_play_pause: crate::keys::KeyCombo::default(),
             use_replay_bar: true,
             bar_gap_ms: 80,
+            replay_mode: "auto".into(),
         }
     }
 }

@@ -356,6 +356,25 @@ impl App {
                 });
             }
         });
+        ui.horizontal(|ui| {
+            ui.label("Modus:");
+            egui::ComboBox::from_id_salt("replay_mode")
+                .selected_text(match self.cfg.replay_mode.as_str() {
+                    "keys" => "Nur Tastatur",
+                    "api" => "Nur direkte ACC-Befehle",
+                    _ => "Automatisch",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.cfg.replay_mode, "auto".to_string(), "Automatisch")
+                        .on_hover_text("Gespeichertes Replay (keine Fahrzeugliste von ACC) → Tastatur, sonst direkte Befehle");
+                    ui.selectable_value(&mut self.cfg.replay_mode, "keys".to_string(), "Nur Tastatur");
+                    ui.selectable_value(&mut self.cfg.replay_mode, "api".to_string(), "Nur direkte ACC-Befehle");
+                });
+            let detected = acc.realtime.replay_playing && acc.known_cars() == 0;
+            if self.cfg.replay_mode == "auto" && acc.connected {
+                ui.label(RichText::new(if detected { "→ gespeichertes Replay: Tastatur" } else { "→ Session: direkte Befehle" }).weak());
+            }
+        });
         ui.checkbox(&mut self.cfg.use_replay_bar, "Replay per Tastatur steuern: Leiste (Pfeile + Enter) für −5 s/Play, Shift+Pfeile für Autowechsel");
         ui.horizontal(|ui| {
             ui.label("Pause zwischen Tastendrücken:");
@@ -475,6 +494,12 @@ impl App {
             key_play_pause: self.cfg.key_play_pause.clone(),
             use_bar: self.cfg.use_replay_bar,
             bar_gap_ms: self.cfg.bar_gap_ms,
+            keyboard_only: match self.cfg.replay_mode.as_str() {
+                "keys" => true,
+                "api" => false,
+                // Gespeichertes Replay: ACC meldet keine Fahrzeuge → direkte Befehle wirken nicht
+                _ => acc_state.realtime.replay_playing && acc_state.known_cars() == 0,
+            },
         };
         self.cfg.save();
         self.job = Some(Job::start(plan, acc));

@@ -36,6 +36,8 @@ pub struct Plan {
     /// Fallback über die Replay-Leiste von ACC (Pfeiltasten + Enter)
     pub use_bar: bool,
     pub bar_gap_ms: u64,
+    /// Nur Tastatur (gespeichertes Replay: ACC nimmt Fokus-/Sprungbefehle nicht an)
+    pub keyboard_only: bool,
 }
 
 impl Plan {
@@ -395,7 +397,10 @@ fn run(
 
     let mut can_pause = plan.pause_between_views;
     let mut seek_base: Option<SeekBase> = None;
-    let mut use_sequence = false;
+    let mut use_sequence = plan.keyboard_only;
+    if plan.keyboard_only {
+        log("Gespeichertes Replay erkannt – Steuerung über Tastatur und Replay-Leiste".into());
+    }
     let mut recording = false;
 
     let result = (|| -> Result<String, String> {
@@ -417,12 +422,18 @@ fn run(
 
             // 1. Fahrzeug + Kamera setzen (mit Prüfung)
             let cam = (view.camera_set.as_str(), view.camera.as_str());
-            let accepted = focus_car(acc, view.car_index, Some(cam), c)?;
+            let accepted = if plan.keyboard_only {
+                None
+            } else {
+                focus_car(acc, view.car_index, Some(cam), c)?
+            };
             match accepted {
                 Some(v) if v != view.car_index => log(format!("  Fokus gesetzt (ACC akzeptiert Index {v})")),
                 Some(_) => {}
                 None => {
-                    if plan.use_bar && focus_by_bar(acc, view.car_index, plan.bar_gap_ms, c)? {
+                    if plan.keyboard_only && focus_by_bar(acc, view.car_index, plan.bar_gap_ms, c)? {
+                        acc.change_focus(None, Some(cam))?;
+                    } else if plan.use_bar && !plan.keyboard_only && focus_by_bar(acc, view.car_index, plan.bar_gap_ms, c)? {
                         log("  Fokus über die Replay-Leiste gesetzt".into());
                         acc.change_focus(None, Some(cam))?;
                     } else {
@@ -724,6 +735,7 @@ mod sim {
             key_play_pause: Default::default(),
             use_bar: false,
             bar_gap_ms: 80,
+            keyboard_only: false,
         };
         let job = Job::start(plan, acc.clone());
         let t = Instant::now();
