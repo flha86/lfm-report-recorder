@@ -1145,12 +1145,17 @@ impl App {
             }
             let gap = self.cfg.bar_gap_ms;
             let click_y = self.cfg.free_click_y;
-            if ui.button("Test wie bei Aufnahme").on_hover_text("Bedient erst die Replay-Leiste (Auswahl auf Pause, ohne Enter), dann Maus kurz bewegen und TAB – so wie während der Aufnahme").clicked() {
+            if ui.button("Test wie bei Aufnahme").on_hover_text("Wie bei der Aufnahme: Pause/Play in der Leiste (2× Enter), Klick ins Bild, kurz warten, erneut Klick, dann TAB").clicked() {
                 self.run_replay_test("Standings nach Leiste", move |_| {
+                    // wie bei der Aufnahme: Leiste bedienen (Pause/Play zweimal → läuft danach weiter)
                     recorder::bar::goto(recorder::bar::PAUSE, gap);
-                    std::thread::sleep(Duration::from_millis(300));
+                    recorder::bar::enter(gap);
+                    std::thread::sleep(Duration::from_millis(400));
+                    recorder::bar::enter(gap);
                     keys::click_free_area(click_y);
-                    std::thread::sleep(Duration::from_millis(250));
+                    std::thread::sleep(Duration::from_millis(1500));
+                    keys::click_free_area(click_y);
+                    std::thread::sleep(Duration::from_millis(400));
                     if toggle {
                         keys::tap(keys::SCAN_TAB);
                         std::thread::sleep(Duration::from_secs_f32(secs));

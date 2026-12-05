@@ -500,6 +500,11 @@ fn run(
                 }
             }
             ensure_playing(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, log, c)?;
+            if use_sequence {
+                // Nach Bedienung der Leiste: sofort ins Bild klicken, damit die Leiste die Tastatur abgibt
+                keys::click_free_area(plan.free_click_y);
+                sleep_cancellable(Duration::from_millis(300), c)?;
+            }
 
             let mut just_started = false;
             if tab_lead_ms > 0.0 {
@@ -518,7 +523,7 @@ fn run(
                     if !keys::click_free_area(plan.free_click_y) {
                         log("  ⚠ ACC-Fenster für den Klick ins Bild nicht gefunden".into());
                     }
-                    sleep_cancellable(Duration::from_millis(250), c)?;
+                    sleep_cancellable(Duration::from_millis(400), c)?;
                 }
                 if plan.standings_toggle {
                     keys::tap(keys::SCAN_TAB);
