@@ -211,26 +211,28 @@ pub fn seek_replay(
 }
 
 /// Steuerung der Replay-Leiste in ACC über Pfeiltasten + Enter (Position wird vom linken Rand gezählt).
-/// Reihenfolge der Schaltflächen (von links): Quit, Reverse, HUD, Results, −5 s, Pause, +5 s,
+/// Reihenfolge der anwählbaren Schaltflächen (von links): Reverse, HUD, Results, −5 s, Pause, +5 s,
 /// Speed <, Speed >, Car <, Car >, Kamera hoch, Kamera runter.
 pub mod bar {
     use crate::keys::{KeyCombo, scancode};
     use std::thread;
     use std::time::Duration;
 
-    pub const MINUS5: i32 = 4;
-    pub const PAUSE: i32 = 5;
-    pub const PLUS5: i32 = 6;
-    pub const CAR_PREV: i32 = 9;
-    pub const CAR_NEXT: i32 = 10;
-    pub const LAST: i32 = 12;
+    // Per Pfeiltasten erreichbar (von links): Reverse, HUD, Results, −5 s, Pause, +5 s,
+    // Speed <, Speed >, Car <, Car >, Kamera hoch, Kamera runter. „Quit Replay“ ist nicht anwählbar.
+    pub const MINUS5: i32 = 3;
+    pub const PAUSE: i32 = 4;
+    pub const PLUS5: i32 = 5;
+    pub const CAR_PREV: i32 = 8;
+    pub const CAR_NEXT: i32 = 9;
+    pub const LAST: i32 = 11;
 
     fn key(name: &str) -> KeyCombo {
         debug_assert!(scancode(name).is_some());
         KeyCombo { key: name.into(), ..Default::default() }
     }
 
-    /// Fährt ganz nach links an den Rand („Quit Replay“, wird nie bestätigt) und zählt von dort nach
+    /// Fährt ganz nach links an den Rand („Reverse“) und zählt von dort nach
     /// rechts zur Zielposition. Der erste Tastendruck aktiviert die Leiste auf „Pause“; von jeder
     /// Position reichen LAST + 2 Schritte nach links sicher bis zum Rand.
     pub fn goto(target: i32, gap_ms: u64) {
