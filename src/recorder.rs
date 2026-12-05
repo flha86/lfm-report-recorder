@@ -513,10 +513,13 @@ fn run(
                 just_started = true;
                 log(format!("  REC: OBS-Aufnahme gestartet – Standings (TAB) für {:.1} s", plan.standings_tab_s));
                 // Replay-Leiste per Klick ins freie Bild ausblenden, sonst landet TAB in der Leiste statt im Spiel
-                if !keys::click_free_area(plan.free_click_y) {
-                    log("  ⚠ ACC-Fenster für den Klick ins Bild nicht gefunden".into());
+                // (nur nötig, wenn die Leiste per Tastatur bedient wurde)
+                if use_sequence || plan.use_bar {
+                    if !keys::click_free_area(plan.free_click_y) {
+                        log("  ⚠ ACC-Fenster für den Klick ins Bild nicht gefunden".into());
+                    }
+                    sleep_cancellable(Duration::from_millis(250), c)?;
                 }
-                sleep_cancellable(Duration::from_millis(250), c)?;
                 if plan.standings_toggle {
                     keys::tap(keys::SCAN_TAB);
                 } else {
