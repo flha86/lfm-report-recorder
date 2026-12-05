@@ -2,6 +2,11 @@
 
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
+## 0.4.0 – 05.12.2026
+- Rückmeldung bei F9: Bestätigungston und kurze Einblendung oben am Bildschirm (über ACC, ohne ACC den Fokus zu nehmen), z. B. „Vorfall 2 markiert · 14:05.9“
+- Fehler werden ebenfalls gemeldet (tiefer Ton, rote Einblendung), z. B. wenn ACC noch keine Replay-Zeit meldet oder eine Aufnahme läuft
+- Ton und Einblendung einzeln abschaltbar unter Einstellungen → Dateien & Tastenkürzel, mit Test-Knopf
+
 ## 0.3.0 – 05.12.2026
 - Neuer Reiter „Changelog“ in der App
 - README komplett überarbeitet, Changelog auch im Repository

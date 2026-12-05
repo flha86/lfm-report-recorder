@@ -30,7 +30,7 @@ Aktuelle Version und Änderungen: siehe [CHANGELOG.md](CHANGELOG.md) oder den Re
 | Standings | TAB-Übersicht als eigener Abschnitt zu Beginn des Videos |
 | Ein Video | OBS wird zwischen den Sichten pausiert – keine Sprünge im Video |
 | Modi | Einzelner Vorfall · Mehrere Vorfälle · Blaue Flagge (ganze Runde, ×1–×8) |
-| F9 | globales Tastenkürzel, funktioniert auch direkt in ACC |
+| F9 | globales Tastenkürzel, funktioniert auch direkt in ACC; Bestätigung per Ton und Einblendung über ACC |
 | Probelauf | kompletter Ablauf in ACC, ohne dass OBS aufnimmt |
 | Dateien | automatischer Dateiname, z. B. `Report_352579_S1_#44-Mustermann_07-18.mkv`, „Ordner öffnen“ |
 | Prüfungen | Videolänge (max. 3 min), Report-Zähler pro Rennen, OBS-Check, Warnung solange ACC keine Replay-Zeit meldet |
@@ -107,7 +107,7 @@ Gespeichert unter `%APPDATA%\LFM Report Recorder\config.json`, der Report-Zähle
 |---|---|
 | ACC Broadcasting | Host, Port, Passwörter, broadcasting.json lesen/schreiben |
 | OBS WebSocket | Verbindung, Szene für Reports, Aufnahmeordner |
-| Dateien & Tastenkürzel | automatisch umbenennen, F9 an/aus, Report-Zähler leeren |
+| Dateien & Tastenkürzel | automatisch umbenennen, F9 an/aus, Ton und Einblendung bei F9, Report-Zähler leeren |
 | Fahrer & Kameras | Steam-ID, Kameras für Far Chase, Cockpit und Sicht von oben, F7-Werte (automatisch oder von Hand) |
 | Ablauf & Standings | Vorlauf, Pausen zwischen den Sichten, Dauer der Standings |
 | Replay-Steuerung | Modus (automatisch / Tastatur / API), Tastenabstand, Tests |
