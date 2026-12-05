@@ -2,6 +2,11 @@
 
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
+## 0.4.1 – 05.12.2026
+- Knöpfe „atmen“ beim Klick kurz auf (Leuchtrahmen), damit sichtbar ist, dass der Klick angekommen ist
+- „Einstellungen speichern“ zeigt kurz „✔ Gespeichert“
+- „Abbrechen“ während der Aufnahme zeigt „Wird abgebrochen …“, bis OBS beendet und das Replay angehalten ist
+
 ## 0.4.0 – 05.12.2026
 - Rückmeldung bei F9: Bestätigungston und kurze Einblendung oben am Bildschirm (über ACC, ohne ACC den Fokus zu nehmen), z. B. „Vorfall 2 markiert · 14:05.9“
 - Fehler werden ebenfalls gemeldet (tiefer Ton, rote Einblendung), z. B. wenn ACC noch keine Replay-Zeit meldet oder eine Aufnahme läuft
