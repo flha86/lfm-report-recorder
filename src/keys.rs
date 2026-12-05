@@ -7,8 +7,11 @@ mod imp {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-        KEYEVENTF_SCANCODE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+        KEYEVENTF_SCANCODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEINPUT,
+        SendInput,
     };
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, SetCursorPos};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowTextW, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };
@@ -34,10 +37,15 @@ mod imp {
         }
     }
 
+    fn find_acc() -> HWND {
+        let mut found: HWND = std::ptr::null_mut();
+        unsafe { EnumWindows(Some(enum_cb), &mut found as *mut HWND as LPARAM) };
+        found
+    }
+
     pub fn focus_acc() -> bool {
         unsafe {
-            let mut found: HWND = std::ptr::null_mut();
-            EnumWindows(Some(enum_cb), &mut found as *mut HWND as LPARAM);
+            let found = find_acc();
             if found.is_null() {
                 return false;
             }
@@ -92,6 +100,45 @@ mod imp {
         unsafe { SendInput(1, i.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
     }
 
+    fn mouse_button(flags: u32) {
+        let i = [INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+            },
+        }];
+        unsafe { SendInput(1, i.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+    }
+
+    /// Klickt ins freie Bild von ACC (Mitte, `y_ratio` der Fensterhöhe von oben), um die Replay-Leiste
+    /// auszublenden. Die Mausposition wird danach wiederhergestellt.
+    pub fn click_free_area(y_ratio: f32) -> bool {
+        unsafe {
+            let hwnd = find_acc();
+            if hwnd.is_null() {
+                return false;
+            }
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            if GetWindowRect(hwnd, &mut r) == 0 || r.right <= r.left {
+                return false;
+            }
+            let mut old = POINT { x: 0, y: 0 };
+            let had_old = GetCursorPos(&mut old) != 0;
+            let x = (r.left + r.right) / 2;
+            let y = r.top + ((r.bottom - r.top) as f32 * y_ratio.clamp(0.05, 0.9)) as i32;
+            SetCursorPos(x, y);
+            thread::sleep(Duration::from_millis(60));
+            mouse_button(MOUSEEVENTF_LEFTDOWN);
+            thread::sleep(Duration::from_millis(50));
+            mouse_button(MOUSEEVENTF_LEFTUP);
+            thread::sleep(Duration::from_millis(60));
+            if had_old {
+                SetCursorPos(old.x, old.y);
+            }
+            true
+        }
+    }
+
     /// Bewegt die Maus kurz hin und zurück. ACC wechselt dadurch von der Tastatur-Navigation der
     /// Replay-Leiste in den Mausmodus, damit Tasten wie TAB wieder beim Spiel ankommen.
     pub fn nudge_mouse() {
@@ -111,6 +158,9 @@ mod imp {
     pub fn key_up(_scan: u16) {}
     pub fn tap(_scan: u16) {}
     pub fn nudge_mouse() {}
+    pub fn click_free_area(_y_ratio: f32) -> bool {
+        true
+    }
 }
 
 pub use imp::*;

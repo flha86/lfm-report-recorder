@@ -31,6 +31,8 @@ pub struct Plan {
     pub standings_tab_s: f32,
     /// TAB schaltet die Standings um (an/aus) statt nur solange gehalten
     pub standings_toggle: bool,
+    /// Höhe des Klicks ins freie Bild (Anteil der Fensterhöhe von oben)
+    pub free_click_y: f32,
     pub focus_acc: bool,
     pub hud_page: Option<String>,
     pub obs_host: String,
@@ -510,8 +512,11 @@ fn run(
                 recording = true;
                 just_started = true;
                 log(format!("  REC: OBS-Aufnahme gestartet – Standings (TAB) für {:.1} s", plan.standings_tab_s));
-                // Tastatur-Fokus der Replay-Leiste lösen, sonst landet TAB in der Leiste statt im Spiel
-                keys::nudge_mouse();
+                // Replay-Leiste per Klick ins freie Bild ausblenden, sonst landet TAB in der Leiste statt im Spiel
+                if !keys::click_free_area(plan.free_click_y) {
+                    log("  ⚠ ACC-Fenster für den Klick ins Bild nicht gefunden".into());
+                }
+                sleep_cancellable(Duration::from_millis(250), c)?;
                 if plan.standings_toggle {
                     keys::tap(keys::SCAN_TAB);
                 } else {
@@ -772,6 +777,7 @@ mod sim {
             pause_between_views: true,
             standings_tab_s: 0.5,
             standings_toggle: false,
+            free_click_y: 0.35,
             focus_acc: false,
             hud_page: None,
             obs_host: "127.0.0.1".into(),

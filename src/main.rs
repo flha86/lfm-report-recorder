@@ -488,6 +488,7 @@ impl App {
             pause_between_views: self.cfg.pause_between_views,
             standings_tab_s: self.cfg.standings_tab_s,
             standings_toggle: self.cfg.standings_toggle,
+            free_click_y: self.cfg.free_click_y,
             focus_acc: self.cfg.focus_acc,
             hud_page: if self.cfg.hud_page.is_empty() { None } else { Some(self.cfg.hud_page.clone()) },
             obs_host: self.cfg.obs_host.clone(),
@@ -1118,6 +1119,12 @@ impl App {
         });
         ui.label(RichText::new("Werden vor der ersten Sicht als eigener Abschnitt gezeigt. 0 = aus").weak());
         ui.horizontal(|ui| {
+            ui.label("Klick ins freie Bild (blendet die Leiste aus) bei Höhe:");
+            ui.add(egui::Slider::new(&mut self.cfg.free_click_y, 0.1..=0.8).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
+        })
+        .response
+        .on_hover_text("Anteil der Fensterhöhe von oben, horizontal immer Bildmitte. Die Stelle sollte frei von HUD-Elementen sein.");
+        ui.horizontal(|ui| {
             ui.radio_value(&mut self.cfg.standings_toggle, false, "TAB halten");
             ui.radio_value(&mut self.cfg.standings_toggle, true, "TAB an/aus (einmal drücken)");
             let toggle = self.cfg.standings_toggle;
@@ -1137,11 +1144,13 @@ impl App {
                 });
             }
             let gap = self.cfg.bar_gap_ms;
+            let click_y = self.cfg.free_click_y;
             if ui.button("Test wie bei Aufnahme").on_hover_text("Bedient erst die Replay-Leiste (Auswahl auf Pause, ohne Enter), dann Maus kurz bewegen und TAB – so wie während der Aufnahme").clicked() {
                 self.run_replay_test("Standings nach Leiste", move |_| {
                     recorder::bar::goto(recorder::bar::PAUSE, gap);
                     std::thread::sleep(Duration::from_millis(300));
-                    keys::nudge_mouse();
+                    keys::click_free_area(click_y);
+                    std::thread::sleep(Duration::from_millis(250));
                     if toggle {
                         keys::tap(keys::SCAN_TAB);
                         std::thread::sleep(Duration::from_secs_f32(secs));

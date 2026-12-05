@@ -32,6 +32,8 @@ pub struct Config {
     pub standings_tab_s: f32,
     /// TAB schaltet die Standings um (statt halten)
     pub standings_toggle: bool,
+    /// Klick ins freie Bild zum Ausblenden der Replay-Leiste: Höhe als Anteil der Fensterhöhe
+    pub free_click_y: f32,
     pub focus_acc: bool,
     pub hud_page: String,
     /// Play/Pause im Replay (einzige Replay-Taste in ACC)
@@ -66,6 +68,7 @@ impl Default for Config {
             pause_between_views: true,
             standings_tab_s: 3.0,
             standings_toggle: false,
+            free_click_y: 0.35,
             focus_acc: true,
             hud_page: String::new(),
             key_play_pause: crate::keys::KeyCombo::default(),
