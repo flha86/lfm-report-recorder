@@ -27,7 +27,12 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("LFM Report Recorder (ACC)")
             .with_inner_size([980.0, 820.0])
-            .with_min_inner_size([760.0, 600.0]),
+            .with_min_inner_size([760.0, 600.0])
+            .with_icon(egui::IconData {
+                rgba: include_bytes!("../assets/icon_256.rgba").to_vec(),
+                width: 256,
+                height: 256,
+            }),
         ..Default::default()
     };
     eframe::run_native(
