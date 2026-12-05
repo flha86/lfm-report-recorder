@@ -7,6 +7,9 @@ Replay in ACC abspielen, Fahrer- und Kamerasichten wechseln, OBS-Aufnahme starte
 
 - **LFM-Entrylist**: Session-ID (oder LFM-Link) + Split eingeben → Teilnehmer werden über
   `https://api3.lowfuelmotorsport.com/api/race/{id}` geladen.
+- **Ohne LFM**: „Fahrzeugliste aus ACC-Replay laden“ liest Startnummern und Fahrernamen direkt aus dem geladenen
+  Replay über die Broadcasting-API. Damit lässt sich auch ohne LFM-Session aufnehmen (z. B. für andere Ligen).
+  „= fokussiertes Fahrzeug“ übernimmt das Auto, das in ACC gerade im Fokus ist, als eigenes Fahrzeug.
 - **Rollen**: eigenes Fahrzeug (automatisch über die Steam-ID), gemeldeter Fahrer.
   Mit dem Haken **„Ich bin Drittpartei“** wählst du den zweiten direkt Beteiligten und beliebig viele zusätzliche Fahrersichten aus.
 - **Sichten nach Guideline**:
@@ -47,7 +50,8 @@ Die Pedal-Anzeige (Gas/Bremse) muss im Replay-HUD sichtbar sein. Das stellst du 
 ## Ablauf
 
 1. Replay in ACC öffnen und zum Vorfall spulen.
-2. Im Tool Session-ID + Split eingeben → **Entrylist laden**.
+2. Im Tool Session-ID + Split eingeben → **Entrylist laden**
+   (oder ohne LFM: **Fahrzeugliste aus ACC-Replay laden**).
 3. Dich und den gemeldeten Fahrer auswählen (ggf. Drittpartei + weitere Sichten).
 4. Sekunden davor/danach einstellen und den Aufnahmeplan prüfen.
 5. **Aufnahme starten**: Das Tool holt ACC in den Vordergrund, spielt für jede Sicht das Replay ab Startpunkt ab,
