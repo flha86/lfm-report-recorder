@@ -1,2 +1,77 @@
-# lfm-report-recorder
-An Recording Tool for LFM ACC Reports
+# LFM Report Recorder (ACC)
+
+Nimmt Report-Videos für **Low Fuel Motorsport** automatisch nach der ACC-Reporting-Guideline auf:
+Replay in ACC abspielen, Fahrer- und Kamerasichten wechseln, OBS-Aufnahme starten, pausieren und beenden.
+
+## Funktionen
+
+- **LFM-Entrylist**: Session-ID (oder LFM-Link) + Split eingeben → Teilnehmer werden über
+  `https://api3.lowfuelmotorsport.com/api/race/{id}` geladen.
+- **Rollen**: eigenes Fahrzeug (automatisch über die Steam-ID), gemeldeter Fahrer.
+  Mit dem Haken **„Ich bin Drittpartei“** wählst du den zweiten direkt Beteiligten und beliebig viele zusätzliche Fahrersichten aus.
+- **Sichten nach Guideline**:
+  - beide Beteiligten mit **Far Chase** (als Drittpartei: beide Beteiligten + eigene Sicht)
+  - optional **Cockpit mit Lenkrad** (bei Absicht/entscheidenden Lenkeingaben)
+  - optional **Sicht von oben** auf den Verursacher
+- **Zeitfenster**: einstellbare Sekunden **vor** und **nach** der Replay-Position, an der du beim Klick auf „Aufnahme starten“ stehst.
+- **Ein einziges Video**: OBS wird zwischen den Sichten pausiert, sodass keine Sprünge im Video landen.
+- **Standings**: TAB wird zu Beginn für einstellbare Sekunden gehalten (Guideline: Übersicht muss sichtbar sein).
+- Längenprüfung (max. 3 min), Wiedergabe immer x1, Checkliste der Guideline im Tool.
+
+## Einrichtung
+
+### 1. ACC Broadcasting aktivieren
+Datei `Dokumente\Assetto Corsa Competizione\Config\broadcasting.json`:
+
+```json
+{
+  "updListenerPort": 9000,
+  "connectionPassword": "asd",
+  "commandPassword": ""
+}
+```
+
+Das geht auch im Tool: **⚙ Einstellungen → „broadcasting.json schreiben“** (legt ein Backup an).
+ACC danach neu starten. Steht dort bereits eine Konfiguration, liest **„Aus broadcasting.json lesen“** sie ein.
+
+### 2. OBS WebSocket aktivieren
+OBS 28 oder neuer: **Werkzeuge → WebSocket-Server-Einstellungen → WebSocket-Server aktivieren** (Port 4455).
+Passwort im Tool unter ⚙ Einstellungen eintragen, dann **„OBS testen“**.
+
+Pausieren der Aufnahme funktioniert nicht, wenn im einfachen Ausgabemodus die Aufnahmequalität
+„Gleich wie Stream“ eingestellt ist. Das Tool nimmt dann durchgehend auf und meldet das im Protokoll.
+
+### 3. HUD in ACC
+Die Pedal-Anzeige (Gas/Bremse) muss im Replay-HUD sichtbar sein. Das stellst du einmal in ACC ein.
+
+## Ablauf
+
+1. Replay in ACC öffnen und zum Vorfall spulen.
+2. Im Tool Session-ID + Split eingeben → **Entrylist laden**.
+3. Dich und den gemeldeten Fahrer auswählen (ggf. Drittpartei + weitere Sichten).
+4. Sekunden davor/danach einstellen und den Aufnahmeplan prüfen.
+5. **Aufnahme starten**: Das Tool holt ACC in den Vordergrund, spielt für jede Sicht das Replay ab Startpunkt ab,
+   setzt Fahrzeug und Kamera, steuert OBS und beendet die Aufnahme nach der letzten Sicht.
+   Der Pfad der Videodatei steht im Protokoll.
+
+Die Fahrer werden über die Startnummer (`raceNumber`) aus LFM den Fahrzeugen im ACC-Replay zugeordnet.
+Fahrer, die im Replay fehlen, werden markiert.
+
+## Bauen
+
+Benötigt: Rust (https://rustup.rs).
+
+```bat
+cargo build --release
+```
+
+Die EXE liegt danach unter `target\release\lfm-report-recorder.exe`, alternativ `build.bat` ausführen.
+Ohne lokale Rust-Installation baut der GitHub-Workflow (`.github/workflows/build.yml`) die EXE bei jedem Push.
+Sie liegt dann unter Actions → Artifacts.
+
+Einstellungen werden unter `%APPDATA%\LFM Report Recorder\config.json` gespeichert.
+
+## Tests
+
+`cargo test` prüft die Protokolle (ACC-Pakete, OBS-Auth, LFM-Parsing) und spielt einen kompletten
+Aufnahmeablauf gegen simulierte ACC- und OBS-Server durch.
