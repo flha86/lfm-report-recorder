@@ -39,7 +39,7 @@ fn main() -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("LFM Report Recorder (ACC)")
+            .with_title(concat!("LFM Report Recorder (ACC) – v", env!("CARGO_PKG_VERSION")))
             .with_inner_size(size)
             .with_min_inner_size([720.0, 560.0])
             .with_icon(egui::IconData {
@@ -891,7 +891,7 @@ impl eframe::App for App {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(RichText::new("REPORT RECORDER").font(FontId::new(22.0, theme::bold())).color(TEXT));
-                        ui.label(RichText::new("Reportvideos für Assetto Corsa Competizione").size(12.5).color(MUTED));
+                        ui.label(RichText::new(concat!("Reportvideos für Assetto Corsa Competizione · v", env!("CARGO_PKG_VERSION"))).size(12.5).color(MUTED));
                     });
                     ui.add_space(24.0);
                     ui.spacing_mut().item_spacing.x = 22.0;
