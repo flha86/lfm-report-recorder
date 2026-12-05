@@ -5,6 +5,8 @@ Es steuert das ACC-Replay (Zeitpunkt, Fahrzeug, Kamera, Standings) und die Aufna
 
 Aktuelle Version und Änderungen: siehe [CHANGELOG.md](CHANGELOG.md) oder den Reiter **Changelog** in der App.
 
+Offizielle Vorgaben: [ACC Reporting-Guideline von LFM (PDF)](https://drive.google.com/file/d/13kz8WVGOGjbKvZv7in6232_IgYrWa41U/view) · [LFM-FAQ zu Reports](https://lowfuelmotorsport.com/faq?tab=faq). Der Reiter **Guideline** in der App verlinkt beides.
+
 ---
 
 ## Inhalt

@@ -2,6 +2,9 @@
 
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
+## 0.5.0 – 05.12.2026
+- Reiter Guideline: Link zur offiziellen ACC Reporting-Guideline von LFM (PDF) und zur LFM-FAQ zu Reports
+
 ## 0.4.1 – 05.12.2026
 - Knöpfe „atmen“ beim Klick kurz auf (Leuchtrahmen), damit sichtbar ist, dass der Klick angekommen ist
 - „Einstellungen speichern“ zeigt kurz „✔ Gespeichert“
