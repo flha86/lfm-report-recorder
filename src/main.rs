@@ -1179,7 +1179,7 @@ impl App {
                 ui.radio_value(&mut self.cfg.top_f7, false, "ACC-Kamera");
             });
             if self.cfg.top_f7 {
-                theme::hint(ui, "Das Tool drückt F7, neigt die Kamera per Maus ganz nach unten und fährt sie mit gehaltenem Pfeil runter aus dem Auto nach oben. Die Haltedauer bestimmt die Höhe.");
+                theme::hint(ui, "Das Tool drückt F7, neigt die Kamera mit gehaltener linker Maustaste ganz nach unten und fährt sie mit gehaltenem Pfeil runter aus dem Auto nach oben. Die Haltedauer bestimmt die Höhe.");
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Höhe: Pfeil runter halten").color(MUTED));
                     ui.add(egui::DragValue::new(&mut self.cfg.f7_back_ms).range(0..=10000).speed(20).suffix(" ms"));
@@ -1190,7 +1190,7 @@ impl App {
                         self.run_replay_test("F7-Kamera", move |_| {
                             keys::click_free_area(click_y);
                             std::thread::sleep(Duration::from_millis(300));
-                            recorder::setup_f7_camera(px, ms);
+                            recorder::setup_f7_camera(px, ms, click_y);
                             "F7 + Maus + Pfeil runter gesendet – passt die Höhe?".into()
                         });
                     }

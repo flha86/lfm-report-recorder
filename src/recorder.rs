@@ -314,16 +314,20 @@ pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, c: &AtomicBoo
     Ok(false)
 }
 
-/// Freie Kamera (F7) von oben: F7 drücken, per Maus senkrecht nach unten neigen
-/// (ACC begrenzt die Neigung selbst) und mit gehaltenem Pfeil runter aus dem Auto nach oben fahren.
-pub fn setup_f7_camera(mouse_px: i32, back_ms: u64) {
+/// Freie Kamera (F7) von oben: F7 drücken, mit gehaltener linker Maustaste im freien Bild
+/// senkrecht nach unten neigen (ACC begrenzt die Neigung selbst) und mit gehaltenem Pfeil runter
+/// aus dem Auto nach oben fahren.
+pub fn setup_f7_camera(mouse_px: i32, back_ms: u64, free_click_y: f32) {
     keys::tap(keys::SCAN_F7);
     thread::sleep(Duration::from_millis(400));
+    let old = keys::left_down_in_free_area(free_click_y);
     let steps = (mouse_px.abs() / 50).max(1);
     for _ in 0..steps {
         keys::mouse_move(0, 50);
         thread::sleep(Duration::from_millis(8));
     }
+    thread::sleep(Duration::from_millis(100));
+    keys::left_up_restore(old);
     thread::sleep(Duration::from_millis(200));
     if back_ms > 0 {
         keys::key_down(keys::SCAN_DOWN);
@@ -539,7 +543,7 @@ fn run(
                 sleep_cancellable(Duration::from_millis(300), c)?;
             }
             if view.f7 {
-                setup_f7_camera(plan.f7_mouse_px, plan.f7_back_ms);
+                setup_f7_camera(plan.f7_mouse_px, plan.f7_back_ms, plan.free_click_y);
                 log("  F7-Kamera von oben eingerichtet".into());
             }
 
