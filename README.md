@@ -14,6 +14,9 @@ Replay in ACC abspielen, Fahrer- und Kamerasichten wechseln, OBS-Aufnahme starte
   Broadcasting-API. Dann in ACC auf das jeweilige Auto schalten und im Tool bei der Rolle **„Fokus übernehmen“** klicken.
   Ist dort schon ein Fahrer aus der LFM-Liste gewählt, wird er mit diesem Auto verknüpft (Name bleibt im Video-Plan).
   Im Replay direkt auf dem Server (vor dem Verlassen der Session) funktioniert die Zuordnung automatisch.
+- **Replay-Steuerung per Tastatur** (gespeicherte Replays): Nimmt ACC die direkten Befehle nicht an, bedient das Tool
+  die Replay-Leiste selbst – Pfeiltasten + Enter für „−5 Seconds“ und Play/Pause, Shift + Pfeil rechts zum Durchschalten
+  der Autos. Dabei prüft es laufend Replay-Zeit und Fokus. Unter ⚙ Einstellungen → Replay-Steuerung lässt sich jeder Schritt testen.
 - **Rollen**: eigenes Fahrzeug (automatisch über die Steam-ID), gemeldeter Fahrer.
   Mit dem Haken **„Ich bin Drittpartei“** wählst du den zweiten direkt Beteiligten und beliebig viele zusätzliche Fahrersichten aus.
 - **Sichten nach Guideline**:
