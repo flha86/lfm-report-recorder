@@ -32,7 +32,7 @@ Replay in ACC abspielen, Fahrer- und Kamerasichten wechseln, OBS-Aufnahme starte
 
 - **Einzelner Vorfall** – Replay zum Vorfall spulen, „Aufnahme starten“ (oder **F9** direkt in ACC).
 - **Mehrere Vorfälle** – jeden Vorfall mit **F9** markieren; alle landen nacheinander in einem Video (dicht folgende Vorfälle werden zusammengefasst).
-- **Blaue Flagge** – mit **F9** Rundenstart und -ende setzen; die ganze Runde wird aufgenommen, optional mit schnellerer Wiedergabe („Speed >“ in der Replay-Leiste). Die 3-Minuten-Grenze gilt hier nicht.
+- **Blaue Flagge** – mit **F9** Rundenstart und -ende setzen; die ganze Runde wird aufgenommen, optional schneller abgespielt (×1 bis ×8). Die 3-Minuten-Grenze gilt hier nicht.
 - **Probelauf** – spielt den kompletten Ablauf in ACC durch, ohne dass OBS aufnimmt.
 - **Automatischer Dateiname**, z. B. `Report_352579_S1_#44-Mustermann_07-18.mkv`, plus „Ordner öffnen“.
 - **Report-Zähler** – warnt ab 2 Reports pro Rennen (Guideline; Ausnahme Langstrecke).
