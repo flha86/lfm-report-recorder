@@ -17,6 +17,18 @@ pub fn spawn_f9(on_press: impl Fn() + Send + 'static) -> (Receiver<()>, Result<(
 #[cfg(windows)]
 mod imp {
     use std::sync::mpsc::Sender;
+    use windows_sys::Win32::System::Diagnostics::Debug::Beep;
+
+    pub fn beep(ok: bool) {
+        unsafe {
+            if ok {
+                Beep(1200, 70);
+                Beep(1700, 90);
+            } else {
+                Beep(380, 280);
+            }
+        }
+    }
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, VK_F9};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
 
@@ -43,7 +55,13 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use std::sync::mpsc::Sender;
+    pub fn beep(_ok: bool) {}
     pub fn run(_tx: Sender<()>, ok: Sender<Result<(), String>>, _on_press: impl Fn()) {
         let _ = ok.send(Err("Globale Tastenkürzel nur unter Windows".into()));
     }
+}
+
+/// Bestätigungston: zwei kurze hohe Töne bei Erfolg, ein tiefer Ton bei Fehler (läuft im Hintergrund).
+pub fn beep(ok: bool) {
+    std::thread::spawn(move || imp::beep(ok));
 }

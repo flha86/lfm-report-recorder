@@ -63,6 +63,10 @@ pub struct Config {
     pub obs_scene: String,
     /// Globales Tastenkürzel F9
     pub hotkey_f9: bool,
+    /// Bestätigungston bei F9
+    pub f9_sound: bool,
+    /// Einblendung über ACC bei F9
+    pub f9_toast: bool,
 }
 
 impl Default for Config {
@@ -104,6 +108,8 @@ impl Default for Config {
             rename_files: true,
             obs_scene: String::new(),
             hotkey_f9: true,
+            f9_sound: true,
+            f9_toast: true,
         }
     }
 }

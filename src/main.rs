@@ -113,7 +113,8 @@ struct App {
     f9_rx: Option<Receiver<()>>,
     f9_status: String,
     f9_pending: u32,
-    f9_flash: Option<(Instant, String)>,
+    /// Rückmeldung zu F9/Markierungen: Zeitpunkt, Text, Erfolg, per Tastenkürzel ausgelöst
+    f9_flash: Option<(Instant, String, bool, bool)>,
     history: Vec<ReportEntry>,
     /// Wird nach erfolgreicher Aufnahme in die Historie übernommen
     pending_report: Option<ReportEntry>,
@@ -202,6 +203,10 @@ impl App {
                 })),
                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             });
+        }
+        #[cfg(debug_assertions)]
+        if std::env::var("LFMRR_TOAST").is_ok() {
+            app.f9_flash = Some((Instant::now() + Duration::from_secs(30), "Vorfall 2 markiert · 14:05.9".into(), true, true));
         }
         #[cfg(debug_assertions)]
         if let Ok(t) = std::env::var("LFMRR_TAB") {
@@ -951,6 +956,7 @@ impl eframe::App for App {
             });
 
         self.prompt_window(ctx);
+        self.f9_toast(ctx);
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG))
@@ -994,6 +1000,54 @@ fn prompt_pos() -> [f32; 2] {
 
 impl App {
     /// Hinweisfenster während der Aufnahme (immer im Vordergrund, seitlich versetzt), z. B. für die F7-Kamera.
+    /// Rückmeldung zu F9: Hinweis im Tool, bei Auslösung per Tastenkürzel zusätzlich Ton und Einblendung über ACC.
+    fn f9_feedback(&mut self, msg: String, ok: bool, from_key: bool) {
+        if from_key && self.cfg.f9_sound {
+            hotkey::beep(ok);
+        }
+        self.f9_flash = Some((Instant::now(), msg, ok, from_key && self.cfg.f9_toast));
+    }
+
+    /// Kleine Einblendung oben am Bildschirm (immer im Vordergrund, nimmt ACC nicht den Fokus).
+    fn f9_toast(&mut self, ctx: &egui::Context) {
+        let Some((t, msg, ok, toast)) = self.f9_flash.clone() else { return };
+        if !toast || t.elapsed() > Duration::from_millis(2500) {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
+        let (w, h) = (420.0, 64.0);
+        let mon = ctx.input(|i| i.viewport().monitor_size).unwrap_or(egui::vec2(1920.0, 1080.0));
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("lfmrr_toast"),
+            egui::ViewportBuilder::default()
+                .with_title("LFM Report Recorder – F9")
+                .with_decorations(false)
+                .with_always_on_top()
+                .with_active(false)
+                .with_taskbar(false)
+                .with_mouse_passthrough(true)
+                .with_resizable(false)
+                .with_inner_size([w, h])
+                .with_position([((mon.x - w) / 2.0).max(0.0), 36.0]),
+            |ctx, _class| {
+                let color = if ok { ACCENT } else { DANGER };
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(theme::BG_DEEP).stroke(egui::Stroke::new(2.0_f32, color)).inner_margin(egui::Margin::symmetric(16, 10)))
+                    .show(ctx, |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.label(RichText::new(if ok { "✔" } else { "✖" }).font(FontId::new(26.0, theme::bold())).color(color));
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.label(RichText::new("REPORT RECORDER · F9").font(FontId::new(11.0, theme::bold())).color(MUTED));
+                                ui.add(egui::Label::new(RichText::new(&msg).size(16.0).color(TEXT)).truncate());
+                            });
+                        });
+                    });
+            },
+        );
+    }
+
     fn prompt_window(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.job else { return };
         let progress = job.progress.clone();
@@ -1252,6 +1306,10 @@ impl App {
 
             // F9 und Markierungen
             let mut f9 = std::mem::take(&mut self.f9_pending);
+            let from_key = f9 > 0;
+            if from_key && running {
+                self.f9_feedback("Aufnahme läuft – F9 ignoriert".into(), false, true);
+            }
             match self.cfg.record_mode.as_str() {
                 "multi" => {
                     ui.horizontal_wrapped(|ui| {
@@ -1265,9 +1323,9 @@ impl App {
                     if f9 > 0 && !running {
                         if time_ok {
                             self.markers.push(now_ms);
-                            self.f9_flash = Some((Instant::now(), format!("Vorfall bei {} markiert", fmt_time(now_ms))));
+                            self.f9_feedback(format!("Vorfall {} markiert · {}", self.markers.len(), fmt_time(now_ms)), true, from_key);
                         } else {
-                            self.f9_flash = Some((Instant::now(), "Keine Replay-Zeit – Markierung nicht möglich".into()));
+                            self.f9_feedback("Keine Replay-Zeit – Markierung nicht möglich".into(), false, from_key);
                         }
                         f9 = 0;
                     }
@@ -1311,14 +1369,19 @@ impl App {
                     });
                     if f9 > 0 && !running {
                         if !time_ok {
-                            self.f9_flash = Some((Instant::now(), "Keine Replay-Zeit – Markierung nicht möglich".into()));
+                            self.f9_feedback("Keine Replay-Zeit – Markierung nicht möglich".into(), false, true);
                         } else if self.blue_start.is_none() || self.blue_end.is_some() {
                             self.blue_start = Some(now_ms);
                             self.blue_end = None;
-                            self.f9_flash = Some((Instant::now(), format!("Rundenstart bei {}", fmt_time(now_ms))));
+                            self.f9_feedback(format!("Rundenstart gesetzt · {}", fmt_time(now_ms)), true, true);
                         } else {
                             self.blue_end = Some(now_ms);
-                            self.f9_flash = Some((Instant::now(), format!("Rundenende bei {}", fmt_time(now_ms))));
+                            let ok = now_ms > self.blue_start.unwrap_or(0.0);
+                            self.f9_feedback(
+                                if ok { format!("Rundenende gesetzt · {}", fmt_time(now_ms)) } else { "Rundenende liegt vor dem Start – bitte neu setzen".into() },
+                                ok,
+                                true,
+                            );
                         }
                         f9 = 0;
                     }
@@ -1340,9 +1403,9 @@ impl App {
                 }
             }
             self.f9_pending = f9;
-            if let Some((t, msg)) = &self.f9_flash {
+            if let Some((t, msg, ok, _)) = &self.f9_flash {
                 if t.elapsed() < Duration::from_secs(4) {
-                    theme::note(ui, ACCENT, format!("F9 · {msg}"));
+                    theme::note(ui, if *ok { ACCENT } else { DANGER }, format!("{} {msg}", if *ok { "✔" } else { "✖" }));
                 }
             }
             if !self.f9_status.is_empty() {
@@ -1460,8 +1523,9 @@ impl App {
                         self.f9_pending = 0;
                         if can {
                             start = true;
+                            self.f9_feedback("Aufnahme wird gestartet".into(), true, true);
                         } else {
-                            self.f9_flash = Some((Instant::now(), "Aufnahme nicht möglich – siehe Hinweise unter „Aufnahme“".into()));
+                            self.f9_feedback("Aufnahme nicht möglich – Hinweise im Tool prüfen".into(), false, true);
                         }
                     }
                     if start {
@@ -1651,6 +1715,13 @@ impl App {
         theme::section(ui, "", "Dateien & Tastenkürzel", |ui| {
             ui.checkbox(&mut self.cfg.rename_files, "Fertige Aufnahme automatisch umbenennen (z. B. Report_352579_S1_#44-Mustermann_07-18.mkv)");
             ui.checkbox(&mut self.cfg.hotkey_f9, "Globales Tastenkürzel F9 (auch direkt in ACC)");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.cfg.f9_sound, "Bestätigungston bei F9");
+                ui.checkbox(&mut self.cfg.f9_toast, "Einblendung über ACC bei F9");
+                if small_button(ui, "Testen").clicked() {
+                    self.f9_feedback("Vorfall 1 markiert · 05:12.4 (Test)".into(), true, true);
+                }
+            });
             theme::hint(ui, "F9: Einzelner Vorfall → Aufnahme starten · Mehrere Vorfälle → Vorfall markieren · Blaue Flagge → Rundenstart/-ende setzen. Änderung wirkt nach Neustart des Tools.");
             if !self.f9_status.is_empty() {
                 theme::note(ui, WARN, format!("⚠ {}", self.f9_status));
