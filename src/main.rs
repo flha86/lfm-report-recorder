@@ -14,7 +14,7 @@ mod theme;
 use acc::{AccClient, AccConfig, AccState};
 use config::{Config, split_cam};
 use eframe::egui::{self, FontId, RichText};
-use theme::{ACCENT, MUTED, TEXT, DANGER, WARN};
+use theme::{ACCENT, MUTED, TEXT, DANGER, WARN, Pulse};
 use lfm::{LfmDriver, LfmSession};
 
 use recorder::{Job, Plan, Segment, View, fmt_time};
@@ -851,7 +851,7 @@ fn text_field(text: &mut String) -> egui::TextEdit<'_> {
 
 /// Kleiner Umriss-Knopf für Nebenaktionen.
 fn small_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).size(13.5)).min_size(egui::vec2(0.0, 26.0)))
+    ui.add(egui::Button::new(RichText::new(text).size(13.5)).min_size(egui::vec2(0.0, 26.0))).pulse()
 }
 
 /// Knopf mit grüner Kontur (sekundäre Hauptaktion).
@@ -862,6 +862,7 @@ fn outline_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Respons
             .fill(theme::CARD)
             .stroke(egui::Stroke::new(1.5_f32, if enabled { ACCENT } else { theme::LINE })),
     )
+    .pulse()
 }
 
 impl eframe::App for App {
@@ -1073,7 +1074,7 @@ impl App {
                             if theme::primary_button(ui, "OK – weiter", true).clicked() {
                                 progress.lock().unwrap().prompt_answer = Some(true);
                             }
-                            if ui.button("Abbrechen").clicked() {
+                            if ui.button("Abbrechen").pulse().clicked() {
                                 progress.lock().unwrap().prompt_answer = Some(false);
                             }
                         });
@@ -1513,7 +1514,11 @@ impl App {
                     if let Some(j) = &self.job {
                         let g = j.progress.lock().unwrap();
                         ui.spinner();
-                        ui.label(RichText::new(format!("{}Schritt {}/{} · {}", if g.dry_run { "Probelauf · " } else { "" }, g.step, g.steps, g.current)).color(TEXT));
+                        if j.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                            ui.label(RichText::new("Wird abgebrochen … OBS wird beendet, Replay angehalten").color(WARN));
+                        } else {
+                            ui.label(RichText::new(format!("{}Schritt {}/{} · {}", if g.dry_run { "Probelauf · " } else { "" }, g.step, g.steps, g.current)).color(TEXT));
+                        }
                     }
                     self.f9_pending = 0;
                 } else {
@@ -1627,7 +1632,7 @@ impl App {
                     self.cfg.save();
                     self.connect_acc();
                 }
-                if ui.button("Aus broadcasting.json lesen").clicked() {
+                if ui.button("Aus broadcasting.json lesen").pulse().clicked() {
                     match acc::read_broadcasting_json() {
                         Ok(b) => {
                             if b.port == 0 {
@@ -1774,7 +1779,7 @@ impl App {
                     ui.add(egui::DragValue::new(&mut self.cfg.f7_yaw_px).range(-5000..=5000).speed(10).suffix(" px"))
                         .on_hover_text("Dreht die Kamera vor dem Neigen. Positiv = nach rechts, negativ = nach links. So einstellen, dass das Auto im Bild senkrecht steht.");
                     let (px, yaw, ms, click_y) = (self.cfg.f7_mouse_px, self.cfg.f7_yaw_px, self.cfg.f7_back_ms, self.cfg.free_click_y);
-                    if ui.button("Test").on_hover_text("Holt ACC nach vorn und richtet die F7-Kamera auf das Auto im Fokus ein").clicked() {
+                    if ui.button("Test").pulse().on_hover_text("Holt ACC nach vorn und richtet die F7-Kamera auf das Auto im Fokus ein").clicked() {
                         self.run_replay_test("F7-Kamera", move |_| {
                             keys::click_free_area(click_y);
                             std::thread::sleep(Duration::from_millis(300));
@@ -1826,7 +1831,7 @@ impl App {
             let click_y = self.cfg.free_click_y;
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Standings testen:").color(MUTED));
-                if ui.button("TAB").on_hover_text("Holt ACC nach vorn und blendet die Standings ein und wieder aus").clicked() {
+                if ui.button("TAB").pulse().on_hover_text("Holt ACC nach vorn und blendet die Standings ein und wieder aus").clicked() {
                     self.run_replay_test("Standings (TAB)", move |_| {
                         send_tab(toggle, secs);
                         "TAB gesendet – waren die Standings zu sehen?".into()
@@ -1879,8 +1884,14 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if theme::primary_button(ui, "Einstellungen speichern", true).clicked() {
                 self.cfg.save();
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("lfmrr_saved"), Instant::now()));
             }
-            theme::hint(ui, "Wird auch beim Schließen automatisch gespeichert.");
+            let saved = ui.ctx().data(|d| d.get_temp::<Instant>(egui::Id::new("lfmrr_saved")));
+            if saved.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+                theme::note(ui, ACCENT, "✔ Gespeichert");
+            } else {
+                theme::hint(ui, "Wird auch beim Schließen automatisch gespeichert.");
+            }
         });
     }
 
@@ -1925,7 +1936,7 @@ impl App {
                 theme::field_label(ui, "Play/Pause-Taste");
                 ui.horizontal_wrapped(|ui| {
                     let txt = if self.capturing_key { "Taste drücken … (Esc = Abbruch)".to_string() } else { self.cfg.key_play_pause.label() };
-                    if ui.button(txt).on_hover_text("Optional. Klicken und die Taste drücken, die in ACC Play/Pause ist. Leer = Pause über die Leiste.").clicked() {
+                    if ui.button(txt).pulse().on_hover_text("Optional. Klicken und die Taste drücken, die in ACC Play/Pause ist. Leer = Pause über die Leiste.").clicked() {
                         self.capturing_key = true;
                     }
                     if ui.add_enabled(!self.cfg.key_play_pause.is_empty(), egui::Button::new("Test")).clicked() {
@@ -1946,27 +1957,27 @@ impl App {
             theme::subhead(ui, "Leiste testen");
             let gap = self.cfg.bar_gap_ms;
             ui.horizontal_wrapped(|ui| {
-                if ui.button("−5 Seconds").clicked() {
+                if ui.button("−5 Seconds").pulse().clicked() {
                     self.run_replay_test("Leiste −5 s", move |_| {
                         recorder::bar::goto(recorder::bar::MINUS5, gap);
                         recorder::bar::enter(gap);
                         "Pfeile + Enter gesendet".into()
                     });
                 }
-                if ui.button("Pause/Play").clicked() {
+                if ui.button("Pause/Play").pulse().clicked() {
                     self.run_replay_test("Leiste Pause", move |_| {
                         recorder::bar::goto(recorder::bar::PAUSE, gap);
                         recorder::bar::enter(gap);
                         "Pfeile + Enter gesendet".into()
                     });
                 }
-                if ui.button("Nächstes Auto (Shift+Rechts)").clicked() {
+                if ui.button("Nächstes Auto (Shift+Rechts)").pulse().clicked() {
                     self.run_replay_test("Nächstes Auto", move |_| {
                         recorder::bar::next_car(gap);
                         "Shift+Pfeil rechts gesendet".into()
                     });
                 }
-                if ui.button("Eigenes Auto (Shift+Hoch)").clicked() {
+                if ui.button("Eigenes Auto (Shift+Hoch)").pulse().clicked() {
                     self.run_replay_test("Eigenes Auto", move |_| {
                         recorder::bar::own_car(gap);
                         "Shift+Pfeil hoch gesendet".into()

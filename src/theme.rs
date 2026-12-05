@@ -146,6 +146,48 @@ pub fn note(ui: &mut egui::Ui, color: Color32, text: impl Into<String>) {
     ui.add(egui::Label::new(RichText::new(text.into()).color(color)).wrap());
 }
 
+/// Rückmeldung beim Klick: der Knopf „atmet“ kurz (Leuchtrahmen, der sich ausdehnt und verblasst).
+pub trait Pulse {
+    fn pulse(self) -> Self;
+    fn pulse_with(self, color: Color32) -> Self;
+}
+
+impl Pulse for egui::Response {
+    fn pulse(self) -> Self {
+        self.pulse_with(ACCENT)
+    }
+
+    fn pulse_with(self, color: Color32) -> Self {
+        const DUR: f32 = 0.7;
+        let key = self.id.with("lfmrr_pulse");
+        let now = self.ctx.input(|i| i.time);
+        if self.clicked() {
+            self.ctx.data_mut(|d| d.insert_temp(key, now));
+        }
+        if let Some(start) = self.ctx.data(|d| d.get_temp::<f64>(key)) {
+            let t = ((now - start) as f32 / DUR).clamp(0.0, 1.0);
+            if t < 1.0 {
+                // Ein Atemzug: schnell hell, dann langsam ausklingen
+                let a = (t * std::f32::consts::PI).sin();
+                let grow = 1.0 + 6.0 * t;
+                let painter = self.ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, key));
+                let r = self.rect;
+                painter.rect_filled(r, CornerRadius::same(4), Color32::from_white_alpha((a * 45.0) as u8));
+                painter.rect_stroke(
+                    r.expand(grow),
+                    CornerRadius::same(6),
+                    Stroke::new(2.0 + 1.5 * (1.0 - t), color.gamma_multiply(a)),
+                    egui::StrokeKind::Outside,
+                );
+                self.ctx.request_repaint();
+            } else {
+                self.ctx.data_mut(|d| d.remove::<f64>(key));
+            }
+        }
+        self
+    }
+}
+
 /// Großer Hauptknopf: grün mit dunkler Schrift.
 pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
     let (fill, fg) = if enabled { (ACCENT, BG) } else { (FIELD, MUTED) };
@@ -157,6 +199,7 @@ pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Res
             .corner_radius(CornerRadius::same(4))
             .min_size(Vec2::new(240.0, 46.0)),
     )
+    .pulse_with(TEXT)
 }
 
 /// Knopf für Abbruch/Gefahr.
@@ -168,6 +211,7 @@ pub fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
             .corner_radius(CornerRadius::same(4))
             .min_size(Vec2::new(200.0, 46.0)),
     )
+    .pulse_with(REC)
 }
 
 /// Statusanzeige als Pille: farbiger Punkt + Text.
