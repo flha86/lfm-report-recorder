@@ -52,6 +52,17 @@ pub struct Config {
     pub bar_gap_ms: u64,
     /// "auto" | "keys" | "api"
     pub replay_mode: String,
+
+    /// "single" | "multi" | "blue"
+    pub record_mode: String,
+    /// Blaue Flagge: so oft „Speed >“ in der Replay-Leiste
+    pub blue_speed_steps: u32,
+    /// Fertige Aufnahme automatisch umbenennen
+    pub rename_files: bool,
+    /// OBS-Szene, die vor der Aufnahme aktiviert wird (leer = nicht ändern)
+    pub obs_scene: String,
+    /// Globales Tastenkürzel F9
+    pub hotkey_f9: bool,
 }
 
 impl Default for Config {
@@ -88,6 +99,11 @@ impl Default for Config {
             use_replay_bar: true,
             bar_gap_ms: 80,
             replay_mode: "auto".into(),
+            record_mode: "single".into(),
+            blue_speed_steps: 1,
+            rename_files: true,
+            obs_scene: String::new(),
+            hotkey_f9: true,
         }
     }
 }
@@ -119,5 +135,38 @@ pub fn split_cam(s: &str) -> (String, String) {
     match s.split_once('/') {
         Some((a, b)) => (a.to_string(), b.to_string()),
         None => (String::new(), s.to_string()),
+    }
+}
+
+fn history_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("LFM Report Recorder").join("reports.json"))
+}
+
+/// Eine fertige Aufnahme (für den Report-Zähler)
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct ReportEntry {
+    pub race_id: String,
+    pub split: i64,
+    pub event: String,
+    pub reported: String,
+    pub file: String,
+    /// Unix-Zeit (s)
+    pub created: u64,
+}
+
+pub fn load_history() -> Vec<ReportEntry> {
+    history_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_history(h: &[ReportEntry]) {
+    if let Some(p) = history_path() {
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, serde_json::to_string_pretty(h).unwrap());
     }
 }

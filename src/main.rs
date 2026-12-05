@@ -4,6 +4,7 @@
 
 mod acc;
 mod config;
+mod hotkey;
 mod keys;
 mod lfm;
 mod obs;
@@ -16,7 +17,8 @@ use eframe::egui::{self, FontId, RichText};
 use theme::{ACCENT, MUTED, TEXT, DANGER, WARN};
 use lfm::{LfmDriver, LfmSession};
 
-use recorder::{Job, Plan, View, fmt_time};
+use recorder::{Job, Plan, Segment, View, fmt_time};
+use config::ReportEntry;
 use std::sync::mpsc::{Receiver, channel};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -97,7 +99,23 @@ struct App {
     top_view: bool,
 
     obs_status: String,
-    obs_rx: Option<Receiver<Result<String, String>>>,
+    obs_rx: Option<Receiver<Result<ObsInfo, String>>>,
+    obs_scenes: Vec<String>,
+    obs_current_scene: String,
+    obs_dir: String,
+
+    /// Mehrere Vorfälle: Replay-Zeitpunkte (ms)
+    markers: Vec<f32>,
+    /// Blaue Flagge: Start/Ende der Runde (ms)
+    blue_start: Option<f32>,
+    blue_end: Option<f32>,
+    f9_rx: Option<Receiver<()>>,
+    f9_status: String,
+    f9_pending: u32,
+    f9_flash: Option<(Instant, String)>,
+    history: Vec<ReportEntry>,
+    /// Wird nach erfolgreicher Aufnahme in die Historie übernommen
+    pending_report: Option<ReportEntry>,
 
     job: Option<Job>,
     tab: Tab,
@@ -137,6 +155,18 @@ impl App {
             top_view: false,
             obs_status: String::new(),
             obs_rx: None,
+            obs_scenes: Vec::new(),
+            obs_current_scene: String::new(),
+            obs_dir: String::new(),
+            markers: Vec::new(),
+            blue_start: None,
+            blue_end: None,
+            f9_rx: None,
+            f9_status: String::new(),
+            f9_pending: 0,
+            f9_flash: None,
+            history: config::load_history(),
+            pending_report: None,
             job: None,
             tab: Tab::Record,
             logo,
@@ -154,6 +184,12 @@ impl App {
             app.reported = Some(44);
             app.cockpit_views = true;
             app.session = Some(sess);
+            if let Ok(m) = std::env::var("LFMRR_MODE") {
+                app.cfg.record_mode = m;
+                app.markers = vec![312_400.0, 845_900.0, 1_402_100.0];
+                app.blue_start = Some(1_200_000.0);
+                app.blue_end = Some(1_302_500.0);
+            }
         }
         #[cfg(debug_assertions)]
         if std::env::var("LFMRR_PROMPT").is_ok() {
@@ -175,6 +211,15 @@ impl App {
             };
         }
         app.connect_acc();
+        if app.cfg.hotkey_f9 {
+            let ctx = cc.egui_ctx.clone();
+            let (rx, st) = hotkey::spawn_f9(move || ctx.request_repaint());
+            match st {
+                Ok(()) => app.f9_rx = Some(rx),
+                Err(e) => app.f9_status = e,
+            }
+        }
+        app.test_obs();
         app
     }
 
@@ -347,11 +392,110 @@ impl App {
             if let Ok(res) = rx.try_recv() {
                 self.obs_rx = None;
                 self.obs_status = match res {
-                    Ok(s) => s,
+                    Ok(info) => {
+                        self.obs_scenes = info.scenes;
+                        self.obs_current_scene = info.current;
+                        self.obs_dir = info.dir;
+                        info.status
+                    }
                     Err(e) => e,
                 };
             }
         }
+        if let Some(rx) = &self.f9_rx {
+            while rx.try_recv().is_ok() {
+                self.f9_pending += 1;
+            }
+        }
+        // Fertige Aufnahme in den Report-Zähler übernehmen
+        if let (Some(j), true) = (&self.job, self.pending_report.is_some()) {
+            let g = j.progress.lock().unwrap();
+            if !g.running {
+                let done = g.output_path.clone();
+                drop(g);
+                let mut e = self.pending_report.take().unwrap();
+                if let Some(path) = done {
+                    e.file = path;
+                    self.history.push(e);
+                    config::save_history(&self.history);
+                }
+            }
+        }
+    }
+
+    /// Anzahl bereits aufgenommener Reports für das aktuelle Rennen (LFM-Session)
+    fn reports_this_race(&self) -> Vec<&ReportEntry> {
+        let Some(s) = &self.session else { return Vec::new() };
+        if s.race_id == 0 {
+            return Vec::new();
+        }
+        let id = s.race_id.to_string();
+        self.history.iter().filter(|e| e.race_id == id).collect()
+    }
+
+    /// Aufzunehmende Ausschnitte je nach Modus
+    fn segments(&self, acc: &AccState) -> Vec<Segment> {
+        let (b, a) = (self.cfg.before_s * 1000.0, self.cfg.after_s * 1000.0);
+        match self.cfg.record_mode.as_str() {
+            "multi" => {
+                let mut m = self.markers.clone();
+                m.sort_by(|x, y| x.partial_cmp(y).unwrap());
+                // Überlappende oder sehr dicht folgende Vorfälle zu einem Ausschnitt zusammenfassen
+                let gap = self.cfg.preroll_s.max(1.0) * 1000.0 + 3000.0;
+                let mut out: Vec<Segment> = Vec::new();
+                for t in m {
+                    let (st, en) = ((t - b).max(0.0), t + a);
+                    match out.last_mut() {
+                        Some(last) if st <= last.end_ms + gap => last.end_ms = last.end_ms.max(en),
+                        _ => out.push(Segment { start_ms: st, end_ms: en, label: String::new() }),
+                    }
+                }
+                for (i, sg) in out.iter_mut().enumerate() {
+                    sg.label = format!("Vorfall {}", i + 1);
+                }
+                out
+            }
+            "blue" => match (self.blue_start, self.blue_end) {
+                (Some(s), Some(e)) if e > s => vec![Segment { start_ms: s, end_ms: e, label: "Blaue Flagge".into() }],
+                _ => Vec::new(),
+            },
+            _ => {
+                let t = acc.realtime.current_time_ms();
+                vec![Segment { start_ms: (t - b).max(0.0), end_ms: t + a, label: String::new() }]
+            }
+        }
+    }
+
+    /// Wiedergabe-Faktor (Annahme: jede Stufe „Speed >“ verdoppelt das Tempo)
+    fn speed_factor(&self) -> f32 {
+        if self.cfg.record_mode == "blue" { 2f32.powi(self.cfg.blue_speed_steps as i32) } else { 1.0 }
+    }
+
+    /// Dateiname ohne Endung, z. B. Report_352579_S1_#44-Mustermann_07-18
+    fn file_stem(&self, segs: &[Segment]) -> String {
+        let mut parts = vec!["Report".to_string()];
+        if let Some(s) = self.session.as_ref().filter(|s| s.race_id != 0) {
+            parts.push(s.race_id.to_string());
+            parts.push(format!("S{}", s.split));
+        }
+        if let Some(r) = self.reported {
+            let name = self.driver(r).map(|d| if d.last_name.is_empty() { d.first_name.clone() } else { d.last_name.clone() }).unwrap_or_default();
+            parts.push(if name.is_empty() { format!("#{r}") } else { format!("#{r}-{name}") });
+        }
+        match self.cfg.record_mode.as_str() {
+            "blue" => parts.push("BlaueFlagge".into()),
+            "multi" => parts.push(format!("{}Vorfaelle", segs.len())),
+            _ => {}
+        }
+        let t = match self.cfg.record_mode.as_str() {
+            "single" | "" => segs.first().map(|s| s.start_ms + self.cfg.before_s * 1000.0),
+            _ => segs.first().map(|s| s.start_ms),
+        };
+        if let Some(t) = t {
+            let secs = (t / 1000.0).max(0.0) as u64;
+            parts.push(format!("{:02}-{:02}", secs / 60, secs % 60));
+        }
+        sanitize_file_name(&parts.join("_"))
     }
 
     fn apply_session(&mut self, s: LfmSession, me: Option<i32>) {
@@ -410,10 +554,17 @@ impl App {
         std::thread::spawn(move || {
             let r = obs::Obs::connect(&h, p, &pw).and_then(|mut o| {
                 let (active, paused) = o.record_status()?;
-                Ok(format!(
-                    "✔ OBS verbunden · Aufnahme {}",
-                    if active { if paused { "pausiert" } else { "läuft" } } else { "bereit" }
-                ))
+                let (scenes, current, dir) = o.info().unwrap_or_default();
+                Ok(ObsInfo {
+                    status: format!(
+                        "✔ OBS verbunden · Aufnahme {}{}",
+                        if active { if paused { "pausiert" } else { "läuft" } } else { "bereit" },
+                        if current.is_empty() { String::new() } else { format!(" · Szene „{current}“") }
+                    ),
+                    scenes,
+                    current,
+                    dir,
+                })
             });
             let _ = tx.send(r);
         });
@@ -421,7 +572,7 @@ impl App {
         self.obs_status = "Teste OBS …".into();
     }
 
-    fn start_job(&mut self, acc_state: &AccState) {
+    fn start_job(&mut self, acc_state: &AccState, dry_run: bool) {
         let Some(acc) = self.acc.clone() else { return };
         let mut views = Vec::new();
         for (label, rn, cam) in self.planned_views() {
@@ -431,10 +582,27 @@ impl App {
             let f7 = cam == "F7";
             views.push(View { label, car_index: idx, camera_set: set, camera: c, is_own, f7 });
         }
+        let segments = self.segments(acc_state);
+        let blue = self.cfg.record_mode == "blue";
+        if !dry_run {
+            let s = self.session.as_ref();
+            self.pending_report = Some(ReportEntry {
+                race_id: s.filter(|s| s.race_id != 0).map(|s| s.race_id.to_string()).unwrap_or_default(),
+                split: s.map(|s| s.split).unwrap_or(0),
+                event: s.map(|s| s.event_name.clone()).unwrap_or_default(),
+                reported: self.reported.map(|r| format!("#{r} {}", self.driver_name(r))).unwrap_or_default(),
+                file: String::new(),
+                created: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+            });
+        } else {
+            self.pending_report = None;
+        }
         let plan = Plan {
-            incident_ms: acc_state.realtime.current_time_ms(),
-            before_s: self.cfg.before_s,
-            after_s: self.cfg.after_s,
+            rename_stem: (self.cfg.rename_files && !dry_run).then(|| self.file_stem(&segments)),
+            segments,
+            speed_steps: if blue { self.cfg.blue_speed_steps } else { 0 },
+            dry_run,
+            obs_scene: self.cfg.obs_scene.clone(),
             views,
             preroll_s: self.cfg.preroll_s.max(1.0),
             pause_between_views: self.cfg.pause_between_views,
@@ -709,6 +877,9 @@ impl eframe::App for App {
             }
         }
         let acc = self.acc_state();
+        if self.f9_pending > 0 {
+            self.tab = Tab::Record;
+        }
 
         // ------------------------------------------------------------ Kopfzeile
         egui::TopBottomPanel::top("top")
@@ -988,7 +1159,20 @@ impl App {
         });
 
         // -------------------------------------------------------- 3 Zeit
+        let now_ms = acc.realtime.current_time_ms();
+        let time_ok = acc.connected && !replay_time_unknown(acc);
         theme::section(ui, "3", "Zeitfenster", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (key, text) in [("single", "Einzelner Vorfall"), ("multi", "Mehrere Vorfälle"), ("blue", "Blaue Flagge")] {
+                    let sel = self.cfg.record_mode == key;
+                    if ui.add_enabled(!running, egui::Button::new(RichText::new(text).color(if sel { theme::BG } else { TEXT })).fill(if sel { ACCENT } else { theme::FIELD })).clicked() {
+                        self.cfg.record_mode = key.into();
+                        self.cfg.save();
+                    }
+                }
+            });
+            ui.add_space(2.0);
             let rt = &acc.realtime;
             ui.horizontal_wrapped(|ui| {
                 egui::Frame::new()
@@ -999,7 +1183,7 @@ impl App {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             theme::subhead(ui, if rt.replay_playing { "Replay-Position" } else { "Session-Zeit" });
-                            ui.label(RichText::new(fmt_time(rt.current_time_ms())).font(FontId::new(32.0, theme::bold())).color(TEXT));
+                            ui.label(RichText::new(fmt_time(now_ms)).font(FontId::new(32.0, theme::bold())).color(TEXT));
                             ui.label(
                                 RichText::new(format!("Fokus {} · {}", focus_label(acc, rt.focused_car_index), if rt.camera.is_empty() { "–" } else { &rt.camera }))
                                     .size(12.5)
@@ -1008,15 +1192,124 @@ impl App {
                         });
                     });
                 ui.add_space(12.0);
-                ui.vertical(|ui| {
-                    theme::field_label(ui, "Sekunden davor");
-                    ui.add(egui::DragValue::new(&mut self.cfg.before_s).range(1.0..=120.0).speed(0.5).suffix(" s"));
-                });
-                ui.vertical(|ui| {
-                    theme::field_label(ui, "Sekunden danach");
-                    ui.add(egui::DragValue::new(&mut self.cfg.after_s).range(1.0..=120.0).speed(0.5).suffix(" s"));
-                });
+                if self.cfg.record_mode != "blue" {
+                    ui.vertical(|ui| {
+                        theme::field_label(ui, "Sekunden davor");
+                        ui.add(egui::DragValue::new(&mut self.cfg.before_s).range(1.0..=120.0).speed(0.5).suffix(" s"));
+                    });
+                    ui.vertical(|ui| {
+                        theme::field_label(ui, "Sekunden danach");
+                        ui.add(egui::DragValue::new(&mut self.cfg.after_s).range(1.0..=120.0).speed(0.5).suffix(" s"));
+                    });
+                } else {
+                    ui.vertical(|ui| {
+                        theme::field_label(ui, "Wiedergabe-Tempo");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut self.cfg.blue_speed_steps).range(0..=3).prefix("„Speed >“ × "));
+                            ui.label(RichText::new(format!("≈ ×{:.0}", self.speed_factor())).color(MUTED));
+                        });
+                    });
+                }
             });
+
+            // F9 und Markierungen
+            let mut f9 = std::mem::take(&mut self.f9_pending);
+            match self.cfg.record_mode.as_str() {
+                "multi" => {
+                    ui.horizontal_wrapped(|ui| {
+                        if outline_button(ui, "+ Vorfall markieren (F9)", time_ok && !running).clicked() {
+                            f9 += 1;
+                        }
+                        if !self.markers.is_empty() && small_button(ui, "Alle löschen").clicked() {
+                            self.markers.clear();
+                        }
+                    });
+                    if f9 > 0 && !running {
+                        if time_ok {
+                            self.markers.push(now_ms);
+                            self.f9_flash = Some((Instant::now(), format!("Vorfall bei {} markiert", fmt_time(now_ms))));
+                        } else {
+                            self.f9_flash = Some((Instant::now(), "Keine Replay-Zeit – Markierung nicht möglich".into()));
+                        }
+                        f9 = 0;
+                    }
+                    let mut sorted: Vec<(usize, f32)> = self.markers.iter().copied().enumerate().collect();
+                    sorted.sort_by(|x, y| x.1.partial_cmp(&y.1).unwrap());
+                    let mut remove = None;
+                    for (n, (i, t)) in sorted.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("{}.", n + 1)).color(ACCENT).strong());
+                            ui.label(RichText::new(fmt_time(*t)).monospace().color(TEXT));
+                            ui.label(
+                                RichText::new(format!("({} – {})", fmt_time((t - self.cfg.before_s * 1000.0).max(0.0)), fmt_time(t + self.cfg.after_s * 1000.0)))
+                                    .size(12.5)
+                                    .color(MUTED),
+                            );
+                            if !running && small_button(ui, "✖").on_hover_text("Markierung entfernen").clicked() {
+                                remove = Some(*i);
+                            }
+                        });
+                    }
+                    if let Some(i) = remove {
+                        self.markers.remove(i);
+                    }
+                    if self.markers.is_empty() {
+                        theme::hint(ui, "Replay zu jedem Vorfall spulen und mit F9 (auch direkt in ACC) markieren. Alle Vorfälle landen nacheinander in einem Video – für wiederholtes Fehlverhalten.");
+                    }
+                }
+                "blue" => {
+                    ui.horizontal_wrapped(|ui| {
+                        if outline_button(ui, "Rundenstart setzen", time_ok && !running).clicked() {
+                            self.blue_start = Some(now_ms);
+                            self.blue_end = None;
+                        }
+                        if outline_button(ui, "Rundenende setzen", time_ok && !running && self.blue_start.is_some()).clicked() {
+                            self.blue_end = Some(now_ms);
+                        }
+                        if (self.blue_start.is_some() || self.blue_end.is_some()) && small_button(ui, "Zurücksetzen").clicked() {
+                            self.blue_start = None;
+                            self.blue_end = None;
+                        }
+                    });
+                    if f9 > 0 && !running {
+                        if !time_ok {
+                            self.f9_flash = Some((Instant::now(), "Keine Replay-Zeit – Markierung nicht möglich".into()));
+                        } else if self.blue_start.is_none() || self.blue_end.is_some() {
+                            self.blue_start = Some(now_ms);
+                            self.blue_end = None;
+                            self.f9_flash = Some((Instant::now(), format!("Rundenstart bei {}", fmt_time(now_ms))));
+                        } else {
+                            self.blue_end = Some(now_ms);
+                            self.f9_flash = Some((Instant::now(), format!("Rundenende bei {}", fmt_time(now_ms))));
+                        }
+                        f9 = 0;
+                    }
+                    let fmt_opt = |t: Option<f32>| t.map(fmt_time).unwrap_or_else(|| "–".into());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Start").color(MUTED));
+                        ui.label(RichText::new(fmt_opt(self.blue_start)).monospace().color(TEXT));
+                        ui.label(RichText::new("· Ende").color(MUTED));
+                        ui.label(RichText::new(fmt_opt(self.blue_end)).monospace().color(TEXT));
+                        if let (Some(a), Some(b)) = (self.blue_start, self.blue_end) {
+                            let col = if b > a { ACCENT } else { DANGER };
+                            ui.label(RichText::new(format!("· Runde {:.0} s", (b - a) / 1000.0)).color(col));
+                        }
+                    });
+                    theme::hint(ui, "F9 setzt abwechselnd Start und Ende. Laut Guideline wird die ganze Runde gezeigt; schnellere Wiedergabe ist erlaubt und das Video darf länger als 3 Minuten sein.");
+                }
+                _ => {
+                    theme::hint(ui, "Replay in ACC zum Vorfall spulen und „Aufnahme starten“ klicken (oder F9 direkt in ACC) – diese Position ist der Bezugspunkt.");
+                }
+            }
+            self.f9_pending = f9;
+            if let Some((t, msg)) = &self.f9_flash {
+                if t.elapsed() < Duration::from_secs(4) {
+                    theme::note(ui, ACCENT, format!("F9 · {msg}"));
+                }
+            }
+            if !self.f9_status.is_empty() {
+                theme::note(ui, WARN, format!("⚠ Tastenkürzel F9: {}", self.f9_status));
+            }
             if acc.connected && replay_time_unknown(acc) {
                 theme::note(
                     ui,
@@ -1024,12 +1317,13 @@ impl App {
                     "⚠ ACC meldet noch keine Replay-Zeit. Nach dem Laden des Replays (oder nach dem Start des Tools) das Replay in ACC erst ein paar Sekunden abspielen – erst dann kennt ACC die Zeit.",
                 );
             }
-            theme::hint(ui, "Replay in ACC zum Vorfall spulen und „Aufnahme starten“ klicken – diese Position ist der Bezugspunkt.");
         });
 
         // -------------------------------------------------------- 4 Plan
         let views = self.planned_views();
-        let clip = self.cfg.before_s + self.cfg.after_s;
+        let segs = self.segments(acc);
+        let blue = self.cfg.record_mode == "blue";
+        let clip = segs.iter().map(|s| (s.end_ms - s.start_ms) / 1000.0).sum::<f32>() / self.speed_factor();
         let total = clip * views.len() as f32 + if views.is_empty() { 0.0 } else { self.cfg.standings_tab_s };
         let missing: Vec<String> = views
             .iter()
@@ -1053,6 +1347,9 @@ impl App {
         if self.third_party && self.involved_other.is_none() {
             problems.push("Als Drittpartei beide direkt Beteiligten auswählen".into());
         }
+        if segs.is_empty() {
+            problems.push(if blue { "Rundenstart und -ende setzen (Ende nach dem Start)".to_string() } else { "Mindestens einen Vorfall markieren".to_string() });
+        }
         if acc.connected && !missing.is_empty() {
             problems.push(format!("Im ACC-Replay nicht zugeordnet: {} – mit „Fokus übernehmen“ zuordnen", missing.join(", ")));
         }
@@ -1069,17 +1366,37 @@ impl App {
                     let cam_short = cam.rsplit('/').next().unwrap_or(cam);
                     let short = label.rsplit_once(" – ").map(|(a, _)| a).unwrap_or(label);
                     plan_row(ui, &(i + 1).to_string(), short, cam_short, clip, ok);
+                    let _ = i;
                 }
             }
             ui.add_space(2.0);
-            let len_color = if total > MAX_VIDEO_S { WARN } else { ACCENT };
+            if segs.len() > 1 && !views.is_empty() {
+                theme::hint(ui, format!("Jede Sicht zeigt {} Vorfälle nacheinander.", segs.len()));
+            }
+            let len_color = if total > MAX_VIDEO_S && !blue { WARN } else { ACCENT };
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("VIDEOLÄNGE").font(FontId::new(13.0, theme::bold())).color(MUTED));
                 ui.label(RichText::new(format!("ca. {:.0} s", total)).font(FontId::new(17.0, theme::bold())).color(len_color));
-                ui.label(RichText::new("· max. 3 min laut Guideline").size(13.0).color(MUTED));
+                ui.label(
+                    RichText::new(if blue { "· Blaue Flagge: darf länger als 3 min sein" } else { "· max. 3 min laut Guideline" })
+                        .size(13.0)
+                        .color(MUTED),
+                );
             });
-            if total > MAX_VIDEO_S {
+            if total > MAX_VIDEO_S && !blue {
                 theme::note(ui, WARN, "Zeitfenster verkürzen oder optionale Sichten abwählen – nur Blue-Flag-Fälle dürfen länger sein.");
+            }
+            let done = self.reports_this_race();
+            if !done.is_empty() {
+                let c = if done.len() >= 2 { WARN } else { MUTED };
+                let names: Vec<String> = done.iter().map(|e| e.reported.clone()).collect();
+                theme::note(ui, c, format!("{}Für dieses Rennen bereits {} Report(s) aufgenommen: {}", if done.len() >= 2 { "⚠ " } else { "" }, done.len(), names.join(", ")));
+                if done.len() >= 2 {
+                    theme::hint(ui, "Laut Guideline sind pro Rennen höchstens 2 Reports erlaubt (Ausnahme: Langstreckenrennen).");
+                }
+            }
+            if !self.cfg.obs_scene.is_empty() && !self.obs_scenes.is_empty() && !self.obs_scenes.contains(&self.cfg.obs_scene) {
+                theme::note(ui, WARN, format!("⚠ OBS-Szene „{}“ gibt es in OBS nicht (Einstellungen prüfen)", self.cfg.obs_scene));
             }
             for p in &problems {
                 theme::note(ui, DANGER, format!("✖ {p}"));
@@ -1095,12 +1412,25 @@ impl App {
                     if let Some(j) = &self.job {
                         let g = j.progress.lock().unwrap();
                         ui.spinner();
-                        ui.label(RichText::new(format!("Sicht {}/{} · {}", g.step, g.steps, g.current)).color(TEXT));
+                        ui.label(RichText::new(format!("{}Schritt {}/{} · {}", if g.dry_run { "Probelauf · " } else { "" }, g.step, g.steps, g.current)).color(TEXT));
                     }
+                    self.f9_pending = 0;
                 } else {
                     let can = problems.is_empty() && !views.is_empty();
-                    if theme::primary_button(ui, "Aufnahme starten", can).clicked() {
-                        self.start_job(acc);
+                    let mut start = theme::primary_button(ui, "Aufnahme starten", can).clicked();
+                    if self.f9_pending > 0 {
+                        self.f9_pending = 0;
+                        if can {
+                            start = true;
+                        } else {
+                            self.f9_flash = Some((Instant::now(), "Aufnahme nicht möglich – siehe Hinweise unter „Aufnahme“".into()));
+                        }
+                    }
+                    if start {
+                        self.start_job(acc, false);
+                    }
+                    if outline_button(ui, "Probelauf", can).on_hover_text("Ablauf in ACC komplett durchspielen, ohne dass OBS aufnimmt").clicked() {
+                        self.start_job(acc, true);
                     }
                 }
             });
@@ -1110,13 +1440,25 @@ impl App {
         if let Some(j) = &self.job {
             let g = j.progress.lock().unwrap();
             theme::section(ui, "", "Protokoll", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if small_button(ui, "Protokoll kopieren").clicked() {
+                        ui.ctx().copy_text(g.log.join("\n"));
+                    }
+                    if let Some(path) = g.output_path.as_ref().filter(|p| !p.is_empty() && !g.running) {
+                        let name = std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                        ui.label(RichText::new(name).color(ACCENT));
+                        if small_button(ui, "Ordner öffnen").clicked() {
+                            show_in_folder(path);
+                        }
+                    }
+                });
                 egui::Frame::new()
                     .fill(theme::BG_DEEP)
                     .corner_radius(egui::CornerRadius::same(4))
                     .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        egui::ScrollArea::vertical().id_salt("log").max_height(220.0).stick_to_bottom(true).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("log").max_height(320.0).stick_to_bottom(true).show(ui, |ui| {
                             for l in &g.log {
                                 let color = if l.contains('✖') || l.contains("Abgebrochen") {
                                     DANGER
@@ -1245,6 +1587,47 @@ impl App {
                     theme::note(ui, if ok { ACCENT } else { DANGER }, self.obs_status.clone());
                 }
             });
+            ui.add_space(4.0);
+            theme::field_label(ui, "Szene für Reports (wird vor der Aufnahme aktiviert)");
+            ui.horizontal_wrapped(|ui| {
+                let shown = if self.cfg.obs_scene.is_empty() { "(nicht ändern)".to_string() } else { self.cfg.obs_scene.clone() };
+                egui::ComboBox::from_id_salt("obs_scene").selected_text(shown).width(260.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.cfg.obs_scene, String::new(), "(nicht ändern)");
+                    for sc in &self.obs_scenes {
+                        ui.selectable_value(&mut self.cfg.obs_scene, sc.clone(), sc);
+                    }
+                });
+                if self.obs_scenes.is_empty() {
+                    ui.label(RichText::new("Szenen erscheinen nach „Verbindung testen“").size(12.5).color(MUTED));
+                } else if !self.obs_current_scene.is_empty() {
+                    ui.label(RichText::new(format!("aktiv: {}", self.obs_current_scene)).size(12.5).color(MUTED));
+                }
+            });
+            if !self.obs_dir.is_empty() {
+                theme::hint(ui, format!("Aufnahmeordner: {}", self.obs_dir));
+            }
+            theme::hint(ui, "Pausieren zwischen den Sichten geht nur, wenn die Aufnahme in OBS einen eigenen Encoder nutzt (nicht „Gleich wie Stream“). Sonst „Pause zwischen den Sichten“ abschalten.");
+        });
+
+        // -------------------------------------------------------- Dateien & Tastenkürzel
+        theme::section(ui, "", "Dateien & Tastenkürzel", |ui| {
+            ui.checkbox(&mut self.cfg.rename_files, "Fertige Aufnahme automatisch umbenennen (z. B. Report_352579_S1_#44-Mustermann_07-18.mkv)");
+            ui.checkbox(&mut self.cfg.hotkey_f9, "Globales Tastenkürzel F9 (auch direkt in ACC)");
+            theme::hint(ui, "F9: Einzelner Vorfall → Aufnahme starten · Mehrere Vorfälle → Vorfall markieren · Blaue Flagge → Rundenstart/-ende setzen. Änderung wirkt nach Neustart des Tools.");
+            if !self.f9_status.is_empty() {
+                theme::note(ui, WARN, format!("⚠ {}", self.f9_status));
+            } else if self.f9_rx.is_some() {
+                theme::note(ui, ACCENT, "✔ F9 ist aktiv");
+            }
+            if !self.history.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("{} Report(s) im Zähler gespeichert", self.history.len())).color(MUTED));
+                    if small_button(ui, "Zähler leeren").clicked() {
+                        self.history.clear();
+                        config::save_history(&self.history);
+                    }
+                });
+            }
         });
 
         // -------------------------------------------------------- Fahrer & Kameras
@@ -1593,5 +1976,42 @@ mod focus_tests {
         acc.realtime.focused_car_index = 5;
         take_focus(&mut reported, &acc, &mut session, &mut map, &mut extra);
         assert_eq!(resolve_car(&acc, &map, 44), Some(5));
+    }
+}
+
+/// Ergebnis des OBS-Checks
+#[derive(Default)]
+struct ObsInfo {
+    status: String,
+    scenes: Vec<String>,
+    current: String,
+    dir: String,
+}
+
+/// Entfernt Zeichen, die in Windows-Dateinamen nicht erlaubt sind.
+fn sanitize_file_name(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            ' ' => '-',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect()
+}
+
+/// Öffnet den Explorer mit markierter Datei.
+fn show_in_folder(path: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let win = path.replace('/', "\\");
+        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{win}\"")).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(d) = std::path::Path::new(path).parent() {
+            let _ = std::process::Command::new("xdg-open").arg(d).spawn();
+        }
     }
 }

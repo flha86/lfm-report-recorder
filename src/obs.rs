@@ -120,6 +120,27 @@ impl Obs {
         ))
     }
 
+    pub fn set_scene(&mut self, name: &str) -> Result<(), String> {
+        self.request("SetCurrentProgramScene", Some(json!({"sceneName": name}))).map(|_| ())
+    }
+
+    /// Szenenliste, aktuelle Szene und Aufnahmeordner (für den OBS-Check)
+    pub fn info(&mut self) -> Result<(Vec<String>, String, String), String> {
+        let list = self.request("GetSceneList", None)?;
+        let mut scenes: Vec<String> = list["scenes"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|s| s["sceneName"].as_str().map(|x| x.to_string())).collect())
+            .unwrap_or_default();
+        scenes.reverse(); // OBS liefert von unten nach oben
+        let current = list["currentProgramSceneName"].as_str().unwrap_or("").to_string();
+        let dir = self
+            .request("GetRecordDirectory", None)
+            .ok()
+            .and_then(|d| d["recordDirectory"].as_str().map(|x| x.to_string()))
+            .unwrap_or_default();
+        Ok((scenes, current, dir))
+    }
+
     pub fn start_record(&mut self) -> Result<(), String> {
         self.request("StartRecord", None).map(|_| ())
     }

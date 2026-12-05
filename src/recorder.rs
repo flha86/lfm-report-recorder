@@ -20,13 +20,27 @@ pub struct View {
     pub f7: bool,
 }
 
+/// Ein aufzunehmender Ausschnitt (Replay-Zeit in ms)
+#[derive(Clone, Debug)]
+pub struct Segment {
+    pub start_ms: f32,
+    pub end_ms: f32,
+    pub label: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct Plan {
-    /// Replay-Zeitpunkt des Vorfalls (ms Sessionzeit)
-    pub incident_ms: f32,
-    pub before_s: f32,
-    pub after_s: f32,
+    /// Ausschnitte: einer beim Einzelvorfall, mehrere bei Verhaltensfällen, eine Runde bei Blauer Flagge
+    pub segments: Vec<Segment>,
     pub views: Vec<View>,
+    /// Wiedergabe-Tempo: so oft „Speed >“ in der Replay-Leiste (0 = x1; nur Blaue Flagge)
+    pub speed_steps: u32,
+    /// Probelauf: alles abfahren, aber nichts aufnehmen
+    pub dry_run: bool,
+    /// Neuer Dateiname (ohne Endung) für die fertige Aufnahme
+    pub rename_stem: Option<String>,
+    /// OBS-Szene, die vor der Aufnahme aktiviert wird (leer = nicht ändern)
+    pub obs_scene: String,
     /// Vorlauf: Replay startet so viel früher, damit ACC laden kann (wird nicht aufgenommen)
     pub preroll_s: f32,
     pub pause_between_views: bool,
@@ -58,11 +72,65 @@ pub struct Plan {
 }
 
 impl Plan {
-    pub fn clip_len_s(&self) -> f32 {
-        self.before_s + self.after_s
+    /// Länge aller Ausschnitte einer Sicht (Replay-Zeit, s)
+    pub fn segments_len_s(&self) -> f32 {
+        self.segments.iter().map(|s| (s.end_ms - s.start_ms) / 1000.0).sum()
     }
     pub fn total_len_s(&self) -> f32 {
-        self.clip_len_s() * self.views.len() as f32 + self.standings_tab_s
+        self.segments_len_s() * self.views.len() as f32 + self.standings_tab_s
+    }
+}
+
+/// OBS-Steuerung, die im Probelauf nichts tut.
+struct Rec {
+    obs: Option<Obs>,
+}
+
+impl Rec {
+    fn start_record(&mut self) -> Result<(), String> {
+        self.obs.as_mut().map(|o| o.start_record()).unwrap_or(Ok(()))
+    }
+    fn pause_record(&mut self) -> Result<(), String> {
+        self.obs.as_mut().map(|o| o.pause_record()).unwrap_or(Ok(()))
+    }
+    fn resume_record(&mut self) -> Result<(), String> {
+        self.obs.as_mut().map(|o| o.resume_record()).unwrap_or(Ok(()))
+    }
+    fn stop_record(&mut self) -> Result<String, String> {
+        self.obs.as_mut().map(|o| o.stop_record()).unwrap_or(Ok(String::new()))
+    }
+}
+
+/// Benennt die fertige Aufnahme um (OBS gibt die Datei evtl. erst kurz nach dem Stoppen frei).
+fn rename_recording(path: &str, stem: &str) -> Result<String, String> {
+    let src = std::path::Path::new(path);
+    let dir = src.parent().ok_or("kein Ordner")?;
+    let ext = src.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut target = dir.join(format!("{stem}{ext}"));
+    let mut n = 2;
+    while target.exists() {
+        target = dir.join(format!("{stem}_{n}{ext}"));
+        n += 1;
+    }
+    let mut last = String::new();
+    for _ in 0..40 {
+        match std::fs::rename(src, &target) {
+            Ok(()) => return Ok(target.to_string_lossy().into_owned()),
+            Err(e) => last = e.to_string(),
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    Err(last)
+}
+
+/// Stellt das Wiedergabe-Tempo über die Replay-Leiste ein („Speed >“ bzw. „Speed <“ n-mal).
+fn change_speed(steps: u32, faster: bool, gap_ms: u64) {
+    if steps == 0 {
+        return;
+    }
+    bar::goto(if faster { bar::SPEED_UP } else { bar::SPEED_DOWN }, gap_ms);
+    for _ in 0..steps {
+        bar::enter(gap_ms);
     }
 }
 
@@ -78,6 +146,8 @@ pub struct Progress {
     pub prompt: Option<String>,
     /// Antwort aus dem Hinweisfenster: Some(true) = OK, Some(false) = Abbrechen
     pub prompt_answer: Option<bool>,
+    /// Probelauf (keine Datei)
+    pub dry_run: bool,
 }
 
 pub struct Job {
@@ -89,7 +159,8 @@ impl Job {
     pub fn start(plan: Plan, acc: Arc<AccClient>) -> Job {
         let progress = Arc::new(Mutex::new(Progress {
             running: true,
-            steps: plan.views.len(),
+            steps: plan.views.len() * plan.segments.len(),
+            dry_run: plan.dry_run,
             ..Default::default()
         }));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -102,7 +173,11 @@ impl Job {
             let result = run(&plan, &acc, &p, &c, &log);
             match result {
                 Ok(path) => {
-                    log(format!("✔ Fertig. Datei: {}", if path.is_empty() { "(siehe OBS)" } else { &path }));
+                    if plan.dry_run {
+                        log("✔ Probelauf fertig".into());
+                    } else {
+                        log(format!("✔ Fertig. Datei: {}", if path.is_empty() { "(siehe OBS)" } else { &path }));
+                    }
                     p.lock().unwrap().output_path = Some(path);
                 }
                 Err(e) => log(format!("✖ Abgebrochen: {e}")),
@@ -203,7 +278,8 @@ pub fn seek_replay(
             check_cancel(c)?;
             let rt2 = acc.snapshot().realtime;
             let cur = rt2.current_time_ms();
-            if rt2.replay_playing && cur < now - 1500.0 && (cur - target_ms).abs() < 8000.0 {
+            let jumped = cur < now - 1500.0 || (start > now + 1500.0 && cur > now + 1500.0);
+            if rt2.replay_playing && jumped && (cur - target_ms).abs() < 8000.0 {
                 return Ok(Some(base));
             }
             thread::sleep(Duration::from_millis(20));
@@ -223,6 +299,8 @@ pub mod bar {
     pub const MINUS5: i32 = 4;
     pub const PAUSE: i32 = 5;
     pub const PLUS5: i32 = 6;
+    pub const SPEED_DOWN: i32 = 7;
+    pub const SPEED_UP: i32 = 8;
     pub const CAR_PREV: i32 = 9;
     pub const CAR_NEXT: i32 = 10;
     pub const LAST: i32 = 12;
@@ -321,7 +399,23 @@ pub fn focus_by_bar(acc: &AccClient, idx: u16, is_own: bool, gap_ms: u64, c: &At
 
 /// Fallback: „−5 Seconds“ der Replay-Leiste drücken, bis die Replay-Zeit vor `target_ms` liegt.
 pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, free_click_y: f32, c: &AtomicBool) -> Result<bool, String> {
-    if acc.snapshot().realtime.current_time_ms() <= target_ms {
+    let now = acc.snapshot().realtime.current_time_ms();
+    if now <= target_ms {
+        // Ziel liegt vorne (z. B. nächster Vorfall): mit „+5 Seconds“ vorspulen, den Rest läuft das Replay
+        if target_ms - now > 15_000.0 {
+            bar::goto(bar::PLUS5, gap_ms);
+            for _ in 0..400 {
+                check_cancel(c)?;
+                if acc.snapshot().realtime.current_time_ms() >= target_ms - 6000.0 {
+                    break;
+                }
+                bar::enter(gap_ms);
+                sleep_cancellable(Duration::from_millis(250), c)?;
+            }
+            if acc.snapshot().realtime.current_time_ms() > target_ms {
+                return rewind_by_bar(acc, target_ms, gap_ms, free_click_y, c);
+            }
+        }
         return Ok(true);
     }
     // Erster Versuch über den linken Rand (schnell), danach Leiste per Klick zurücksetzen und
@@ -510,24 +604,38 @@ fn run(
     if plan.views.is_empty() {
         return Err("Keine Sichten ausgewählt".into());
     }
-    let start_ms = (plan.incident_ms - plan.before_s * 1000.0).max(0.0);
-    let end_ms = plan.incident_ms + plan.after_s * 1000.0;
-    let preroll_ms = plan.preroll_s * 1000.0;
-    log(format!(
-        "Vorfall bei {} · Ausschnitt {} – {} · {} Sicht(en) · Gesamtlänge ca. {:.0} s",
-        fmt_time(plan.incident_ms),
-        fmt_time(start_ms),
-        fmt_time(end_ms),
-        plan.views.len(),
-        plan.total_len_s()
-    ));
-
-    log(format!("Verbinde mit OBS ({}:{}) …", plan.obs_host, plan.obs_port));
-    let mut obs = Obs::connect(&plan.obs_host, plan.obs_port, &plan.obs_password)?;
-    let (active, _) = obs.record_status()?;
-    if active {
-        return Err("OBS nimmt bereits auf – bitte die laufende Aufnahme zuerst beenden".into());
+    if plan.segments.is_empty() {
+        return Err("Kein Ausschnitt festgelegt".into());
     }
+    let preroll_ms = plan.preroll_s * 1000.0;
+    for (k, s) in plan.segments.iter().enumerate() {
+        log(format!(
+            "{}Ausschnitt {} – {}",
+            if plan.segments.len() > 1 { format!("Vorfall {}: ", k + 1) } else { String::new() },
+            fmt_time(s.start_ms),
+            fmt_time(s.end_ms)
+        ));
+    }
+    log(format!("{} Sicht(en) · Gesamtlänge ca. {:.0} s{}", plan.views.len(), plan.total_len_s(), if plan.dry_run { " · PROBELAUF (keine Aufnahme)" } else { "" }));
+
+    let mut obs = if plan.dry_run {
+        Rec { obs: None }
+    } else {
+        log(format!("Verbinde mit OBS ({}:{}) …", plan.obs_host, plan.obs_port));
+        let mut o = Obs::connect(&plan.obs_host, plan.obs_port, &plan.obs_password)?;
+        let (active, _) = o.record_status()?;
+        if active {
+            return Err("OBS nimmt bereits auf – bitte die laufende Aufnahme zuerst beenden".into());
+        }
+        if !plan.obs_scene.is_empty() {
+            match o.set_scene(&plan.obs_scene) {
+                Ok(()) => log(format!("OBS-Szene: {}", plan.obs_scene)),
+                Err(e) => return Err(format!("OBS-Szene „{}“ konnte nicht aktiviert werden: {e}", plan.obs_scene)),
+            }
+        }
+        Rec { obs: Some(o) }
+    };
+    let mut speed_applied = false;
 
     if plan.focus_acc || plan.use_bar {
         if keys::focus_acc() {
@@ -551,17 +659,28 @@ fn run(
     let mut recording = false;
 
     let result = (|| -> Result<String, String> {
-        for (i, view) in plan.views.iter().enumerate() {
+        let total_steps = plan.segments.len() * plan.views.len();
+        let mut step = 0usize;
+        for (si, seg) in plan.segments.iter().enumerate() {
+        let start_ms = seg.start_ms.max(0.0);
+        let end_ms = seg.end_ms;
+        if plan.segments.len() > 1 {
+            log(format!("— Vorfall {}/{} —", si + 1, plan.segments.len()));
+        }
+        for view in plan.views.iter() {
+            let i = step;
+            step += 1;
             check_cancel(c)?;
             {
                 let mut g = p.lock().unwrap();
-                g.step = i + 1;
-                g.current = view.label.clone();
+                g.step = step;
+                g.steps = total_steps;
+                g.current = if plan.segments.len() > 1 { format!("Vorfall {} · {}", si + 1, view.label) } else { view.label.clone() };
             }
             log(format!(
                 "[{}/{}] {} – {} / {}",
-                i + 1,
-                plan.views.len(),
+                step,
+                total_steps,
                 view.label,
                 view.camera_set,
                 view.camera
@@ -612,7 +731,9 @@ fn run(
             let f7_lead_ms = if view.f7 && !plan.f7_manual { plan.f7_back_ms as f32 + 1500.0 } else { 0.0 };
             let replay_from = (start_ms - tab_lead_ms - preroll_ms - f7_lead_ms).max(0.0);
             let duration = end_ms - replay_from + 1500.0;
-            let base = if use_sequence {
+            let cur_now = acc.snapshot().realtime.current_time_ms();
+            let ahead = cur_now <= replay_from && replay_from - cur_now < 15_000.0;
+            let base = if use_sequence || ahead {
                 None
             } else {
                 seek_replay(acc, replay_from, duration, car_for_replay, cam.unwrap_or(("", "")), seek_base, c)?
@@ -626,6 +747,9 @@ fn run(
                     // Fokus/Kamera nach dem Sprung erneut setzen (ACC setzt beim Instant Replay teils zurück)
                     sleep_cancellable(Duration::from_millis(200), c)?;
                     acc.change_focus(Some(car_for_replay as u16), cam)?;
+                }
+                None if ahead => {
+                    // Startpunkt liegt kurz voraus: einfach weiterlaufen lassen
                 }
                 None => {
                     if !use_sequence {
@@ -671,6 +795,15 @@ fn run(
                 sleep_cancellable(Duration::from_millis(300), c)?;
             } else {
                 ensure_playing(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, log, c)?;
+                if plan.speed_steps > 0 && use_sequence && !speed_applied {
+                    // Blaue Flagge: Wiedergabe beschleunigen (Guideline erlaubt das hier)
+                    change_speed(plan.speed_steps, true, plan.bar_gap_ms);
+                    speed_applied = true;
+                    let t1 = acc.snapshot().realtime.current_time_ms();
+                    sleep_cancellable(Duration::from_millis(1000), c)?;
+                    let rate = (acc.snapshot().realtime.current_time_ms() - t1) / 1000.0;
+                    log(format!("  Wiedergabe-Tempo ca. ×{rate:.1}"));
+                }
                 if use_sequence || view.f7 {
                     // Nach Bedienung der Leiste: sofort ins Bild klicken, damit die Leiste die Tastatur abgibt
                     keys::click_free_area(plan.free_click_y);
@@ -696,7 +829,7 @@ fn run(
                 obs.start_record()?;
                 recording = true;
                 just_started = true;
-                log(format!("  REC: OBS-Aufnahme gestartet – Standings (TAB) für {:.1} s", plan.standings_tab_s));
+                log(format!("  {} – Standings (TAB) für {:.1} s", if plan.dry_run { "PROBE: Start (ohne Aufnahme)" } else { "REC: OBS-Aufnahme gestartet" }, plan.standings_tab_s));
                 // Replay-Leiste per Klick ins freie Bild ausblenden, sonst landet TAB in der Leiste statt im Spiel
                 // (nur nötig, wenn die Leiste per Tastatur bedient wurde)
                 if use_sequence || plan.use_bar {
@@ -732,7 +865,7 @@ fn run(
             } else if !recording {
                 obs.start_record()?;
                 recording = true;
-                log("  REC: OBS-Aufnahme gestartet".into());
+                log(if plan.dry_run { "  PROBE: Start (ohne Aufnahme)".into() } else { "  REC: OBS-Aufnahme gestartet".into() });
             } else if can_pause {
                 if let Err(e) = obs.resume_record() {
                     log(format!("  ⚠ Fortsetzen fehlgeschlagen ({e}) – nehme durchgehend auf"));
@@ -752,7 +885,7 @@ fn run(
                 log("  ⚠ Replay-Ende nicht erkannt – fahre fort".into());
             }
 
-            if i + 1 < plan.views.len() && can_pause {
+            if step < total_steps && can_pause {
                 if let Err(e) = obs.pause_record() {
                     log(format!(
                         "  ⚠ Pausieren nicht möglich ({e}) – Sichtwechsel wird mit aufgenommen"
@@ -761,10 +894,24 @@ fn run(
                 }
             }
         }
+        }
         thread::sleep(Duration::from_millis(300));
-        let path = obs.stop_record()?;
+        let mut path = obs.stop_record()?;
         recording = false;
+        if plan.dry_run {
+            log("Probelauf beendet – es wurde nichts aufgenommen".into());
+            return Ok(String::new());
+        }
         log("OBS-Aufnahme beendet".into());
+        if let (Some(stem), false) = (&plan.rename_stem, path.is_empty()) {
+            match rename_recording(&path, stem) {
+                Ok(newp) => {
+                    log(format!("Datei umbenannt: {}", std::path::Path::new(&newp).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+                    path = newp;
+                }
+                Err(e) => log(format!("⚠ Umbenennen nicht möglich ({e}) – Datei bleibt unter dem OBS-Namen")),
+            }
+        }
         Ok(path)
     })();
 
@@ -772,7 +919,9 @@ fn run(
         // Bei Fehler/Abbruch Aufnahme sauber beenden
         let _ = obs.resume_record();
         if let Ok(path) = obs.stop_record() {
-            log(format!("OBS-Aufnahme beendet (unvollständig): {path}"));
+            if !plan.dry_run {
+                log(format!("OBS-Aufnahme beendet (unvollständig): {path}"));
+            }
         }
     }
     // Replay nach der Aufnahme anhalten (gespeichertes Replay über Tastatur/Leiste;
@@ -783,6 +932,10 @@ fn run(
         if !plan.nav_camera.1.is_empty() {
             let _ = acc.change_focus(None, Some((plan.nav_camera.0.as_str(), plan.nav_camera.1.as_str())));
             thread::sleep(Duration::from_millis(400));
+        }
+        if speed_applied {
+            change_speed(plan.speed_steps, false, plan.bar_gap_ms);
+            log("Wiedergabe-Tempo zurück auf ×1".into());
         }
         match pause_replay(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, &no_cancel) {
             Ok(true) => log("Replay angehalten".into()),
@@ -1011,13 +1164,15 @@ mod sim {
             })
             .collect();
         let plan = Plan {
-            incident_ms: incident,
-            before_s: 0.6,
-            after_s: 0.6,
+            segments: vec![Segment { start_ms: incident - 600.0, end_ms: incident + 600.0, label: String::new() }],
             views,
             preroll_s: 1.0,
             pause_between_views: true,
             standings_tab_s: 0.5,
+            speed_steps: 0,
+            dry_run: false,
+            rename_stem: None,
+            obs_scene: String::new(),
             standings_toggle: false,
             free_click_y: 0.35,
             f7_mouse_px: 3000,
@@ -1050,5 +1205,99 @@ mod sim {
         let calls: Vec<String> = obs_calls.lock().unwrap().iter().map(|c| c[4..].to_string()).collect();
         assert_eq!(calls, ["GetRecordStatus", "StartRecord", "PauseRecord", "ResumeRecord", "StopRecord"]);
         println!("Dauer: {:.1} s", t.elapsed().as_secs_f32());
+    }
+
+    #[test]
+    fn multi_dry_run() {
+        let obs_calls = Arc::new(Mutex::new(Vec::new()));
+        let acc_port = fake_acc();
+        let obs_port = fake_obs(obs_calls.clone());
+        let acc = AccClient::connect(&AccConfig {
+            host: "127.0.0.1".into(),
+            port: acc_port,
+            connection_password: "asd".into(),
+            command_password: String::new(),
+        })
+        .unwrap();
+        let t = Instant::now();
+        while acc.snapshot().cars.len() < 2 || acc.snapshot().cars[&1].race_number != 22 {
+            assert!(t.elapsed() < Duration::from_secs(5), "keine ACC-Daten");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let st = acc.snapshot();
+        let incident = st.realtime.current_time_ms();
+        assert!(incident >= 500_000.0);
+        let views = [11, 22]
+            .iter()
+            .map(|rn| View {
+                label: format!("#{rn}"),
+                car_index: st.car_index_for_race_number(*rn).unwrap(),
+                camera_set: "Drivable".into(),
+                camera: "FarChase".into(),
+                is_own: false,
+                f7: false,
+            })
+            .collect();
+        let plan = Plan {
+            segments: vec![
+                Segment { start_ms: incident - 600.0, end_ms: incident + 600.0, label: String::new() },
+                Segment { start_ms: incident + 6000.0, end_ms: incident + 7000.0, label: String::new() },
+            ],
+            views,
+            preroll_s: 1.0,
+            pause_between_views: true,
+            standings_tab_s: 0.5,
+            speed_steps: 0,
+            dry_run: true,
+            rename_stem: None,
+            obs_scene: String::new(),
+            standings_toggle: false,
+            free_click_y: 0.35,
+            f7_mouse_px: 3000,
+            f7_yaw_px: 0,
+            f7_back_ms: 1500,
+            f7_manual: false,
+            nav_camera: (String::new(), String::new()),
+            focus_acc: false,
+            hud_page: None,
+            obs_host: "127.0.0.1".into(),
+            obs_port,
+            obs_password: String::new(),
+            key_play_pause: Default::default(),
+            use_bar: false,
+            bar_gap_ms: 80,
+            keyboard_only: false,
+        };
+        let job = Job::start(plan, acc.clone());
+        let t = Instant::now();
+        while job.progress.lock().unwrap().running {
+            assert!(t.elapsed() < Duration::from_secs(40), "Timeout");
+            thread::sleep(Duration::from_millis(50));
+        }
+        let g = job.progress.lock().unwrap();
+        for l in &g.log {
+            println!("{l}");
+        }
+        assert_eq!(g.output_path.as_deref(), Some(""));
+        assert_eq!(g.steps, 4);
+        assert!(g.log.iter().any(|l| l.contains("Probelauf fertig")));
+        assert!(!g.log.iter().any(|l| l.contains("⚠")), "Synchronisation fehlgeschlagen");
+        let calls: Vec<String> = obs_calls.lock().unwrap().iter().map(|c| c[4..].to_string()).collect();
+        assert!(calls.is_empty(), "Probelauf darf OBS nicht ansprechen: {calls:?}");
+        println!("Dauer: {:.1} s", t.elapsed().as_secs_f32());
+    }
+
+    #[test]
+    fn rename_file() {
+        let dir = std::env::temp_dir().join(format!("lfmrr_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("2026-12-05 20-00-00.mkv");
+        std::fs::write(&src, b"x").unwrap();
+        let out = super::rename_recording(src.to_str().unwrap(), "Report_1_S1_#44-Test_07-18").unwrap();
+        assert!(out.ends_with("Report_1_S1_#44-Test_07-18.mkv"));
+        std::fs::write(&src, b"y").unwrap();
+        let out2 = super::rename_recording(src.to_str().unwrap(), "Report_1_S1_#44-Test_07-18").unwrap();
+        assert!(out2.ends_with("Report_1_S1_#44-Test_07-18_2.mkv"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
