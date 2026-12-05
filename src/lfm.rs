@@ -21,7 +21,9 @@ pub struct LfmDriver {
 
 impl LfmDriver {
     pub fn display(&self) -> String {
-        let mut s = format!("#{} {} {}", self.race_number, self.first_name, self.last_name);
+        let mut s = format!("#{} {} {}", self.race_number, self.first_name, self.last_name)
+            .trim_end()
+            .to_string();
         if !self.car_class.is_empty() {
             s.push_str(&format!(" [{}]", self.car_class));
         }

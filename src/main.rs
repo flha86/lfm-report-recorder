@@ -16,7 +16,7 @@ use lfm::{LfmDriver, LfmSession};
 use recorder::{Job, Plan, View, fmt_time};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_VIDEO_S: f32 = 180.0;
 
@@ -51,6 +51,8 @@ struct App {
     session: Option<LfmSession>,
     lfm_status: String,
     lfm_rx: Option<Receiver<Result<LfmSession, String>>>,
+    /// Fahrzeugliste aus ACC angefordert – wird nach kurzer Wartezeit übernommen
+    acc_list_pending: Option<Instant>,
 
     me: Option<i32>,
     reported: Option<i32>,
@@ -80,6 +82,7 @@ impl App {
             session: None,
             lfm_status: String::new(),
             lfm_rx: None,
+            acc_list_pending: None,
             me: None,
             reported: None,
             third_party: false,
@@ -205,23 +208,40 @@ impl App {
                 match res {
                     Ok(s) => {
                         self.lfm_status = format!(
-                            "{} · {} · {} · Split {}/{} · {} Fahrer",
+                            "LFM: {} · {} · {} · Split {}/{} · {} Fahrer",
                             s.event_name, s.track_name, s.race_date, s.split, s.split_count, s.drivers.len()
                         );
                         let sid = self.cfg.my_steam_id.trim().trim_start_matches('S').to_string();
-                        self.me = if sid.is_empty() {
+                        let me = if sid.is_empty() {
                             None
                         } else {
                             s.drivers.iter().find(|d| d.steam_id == sid).map(|d| d.race_number)
                         };
-                        self.reported = None;
-                        self.involved_other = None;
-                        self.extra = s.drivers.iter().map(|d| (d.race_number, Role::None)).collect();
-                        self.session = Some(s);
+                        self.apply_session(s, me);
                     }
                     Err(e) => {
                         self.lfm_status = e;
                         self.session = None;
+                    }
+                }
+            }
+        }
+        if let Some(t) = self.acc_list_pending {
+            // Kurz warten, bis ACC alle Fahrzeugdaten (ENTRY_LIST_CAR) geschickt hat
+            if t.elapsed() > Duration::from_millis(800) {
+                self.acc_list_pending = None;
+                let st = self.acc_state();
+                match session_from_acc(&st) {
+                    Some(s) => {
+                        self.lfm_status = format!(
+                            "Fahrzeugliste aus dem ACC-Replay · {} · {} Fahrzeuge (ohne LFM)",
+                            if s.track_name.is_empty() { "–" } else { &s.track_name },
+                            s.drivers.len()
+                        );
+                        self.apply_session(s, None);
+                    }
+                    None => {
+                        self.lfm_status = "ACC hat keine Fahrzeuge gemeldet – ist ein Replay bzw. eine Session geladen?".into();
                     }
                 }
             }
@@ -235,6 +255,30 @@ impl App {
                 };
             }
         }
+    }
+
+    fn apply_session(&mut self, s: LfmSession, me: Option<i32>) {
+        self.me = me;
+        self.reported = None;
+        self.involved_other = None;
+        self.extra = s.drivers.iter().map(|d| (d.race_number, Role::None)).collect();
+        self.session = Some(s);
+    }
+
+    /// Fallback ohne LFM: Fahrzeugliste direkt aus ACC anfordern
+    fn load_from_acc(&mut self) {
+        let Some(a) = &self.acc else {
+            self.lfm_status = "Nicht mit ACC verbunden".into();
+            return;
+        };
+        if !a.snapshot().connected {
+            self.lfm_status = "Nicht mit ACC verbunden – Replay in ACC öffnen und Verbindung prüfen".into();
+            return;
+        }
+        let _ = a.request_entry_list();
+        let _ = a.request_track_data();
+        self.acc_list_pending = Some(Instant::now());
+        self.lfm_status = "Lese Fahrzeugliste aus ACC …".into();
     }
 
     fn test_obs(&mut self) {
@@ -279,6 +323,44 @@ impl App {
         self.cfg.save();
         self.job = Some(Job::start(plan, acc));
     }
+}
+
+/// Baut eine Fahrerliste aus der Entry-List, die ACC über die Broadcasting-API meldet.
+fn session_from_acc(st: &AccState) -> Option<LfmSession> {
+    let mut drivers: Vec<LfmDriver> = st
+        .cars
+        .values()
+        .filter(|c| c.race_number > 0 || !c.drivers.is_empty())
+        .map(|c| {
+            let names: Vec<&str> = c.drivers.iter().map(|d| d.as_str()).filter(|d| !d.is_empty()).collect();
+            let name = if names.is_empty() {
+                if c.team_name.is_empty() { "Unbekannt".to_string() } else { c.team_name.clone() }
+            } else {
+                names.join(" / ")
+            };
+            LfmDriver {
+                race_number: c.race_number,
+                first_name: name,
+                team_name: c.team_name.clone(),
+                split: 1,
+                car_model: c.car_model as i64,
+                ..Default::default()
+            }
+        })
+        .collect();
+    if drivers.is_empty() {
+        return None;
+    }
+    drivers.sort_by_key(|d| d.race_number);
+    Some(LfmSession {
+        race_id: 0,
+        event_name: "ACC-Replay".into(),
+        track_name: st.track_name.clone(),
+        race_date: String::new(),
+        split_count: 1,
+        split: 1,
+        drivers,
+    })
 }
 
 fn parse_race_id(s: &str) -> Option<u64> {
@@ -402,7 +484,7 @@ impl eframe::App for App {
                 // -------------------------------------------------------- Session
                 ui.group(|ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.strong("1 · LFM-Session");
+                    ui.strong("1 · Fahrerliste");
                     ui.horizontal(|ui| {
                         ui.label("Session-ID / Link:");
                         let r = ui.add(egui::TextEdit::singleline(&mut self.race_id_input).desired_width(260.0));
@@ -411,6 +493,18 @@ impl eframe::App for App {
                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         if ui.add_enabled(self.lfm_rx.is_none(), egui::Button::new("Entrylist laden")).clicked() || enter {
                             self.load_entrylist();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("oder ohne LFM:").weak());
+                        let busy = self.acc_list_pending.is_some();
+                        if ui
+                            .add_enabled(acc.connected && !busy, egui::Button::new("Fahrzeugliste aus ACC-Replay laden"))
+                            .on_hover_text("Liest Startnummern und Fahrernamen direkt aus dem geladenen Replay. Dafür wird keine LFM-Session gebraucht.")
+                            .on_disabled_hover_text("Erst mit ACC verbinden und ein Replay laden")
+                            .clicked()
+                        {
+                            self.load_from_acc();
                         }
                     });
                     if !self.lfm_status.is_empty() {
@@ -424,11 +518,25 @@ impl eframe::App for App {
                     ui.strong("2 · Beteiligte Fahrer");
                     let drivers = self.session.as_ref().map(|s| s.drivers.clone()).unwrap_or_default();
                     if drivers.is_empty() {
-                        ui.label("Erst die Entrylist laden.");
+                        ui.label("Erst die LFM-Entrylist oder die Fahrzeugliste aus dem ACC-Replay laden.");
                     } else {
                         egui::Grid::new("roles").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                             ui.label("Ich (meldender Fahrer):");
-                            driver_combo(ui, "me", &mut self.me, &drivers, &acc, &[self.reported, self.involved_other]);
+                            ui.horizontal(|ui| {
+                                driver_combo(ui, "me", &mut self.me, &drivers, &acc, &[self.reported, self.involved_other]);
+                                let focused = acc
+                                    .cars
+                                    .get(&(acc.realtime.focused_car_index.max(0) as u16))
+                                    .map(|c| c.race_number)
+                                    .filter(|rn| drivers.iter().any(|d| d.race_number == *rn));
+                                if ui
+                                    .add_enabled(focused.is_some(), egui::Button::new("= fokussiertes Fahrzeug"))
+                                    .on_hover_text("Übernimmt das Fahrzeug, das in ACC gerade im Fokus ist (im eigenen Replay meist dein Auto).")
+                                    .clicked()
+                                {
+                                    self.me = focused;
+                                }
+                            });
                             ui.end_row();
                             ui.label("Gemeldeter Fahrer:");
                             driver_combo(ui, "reported", &mut self.reported, &drivers, &acc, &[self.me, self.involved_other]);
@@ -733,5 +841,22 @@ mod tests {
     fn race_id_from_link() {
         assert_eq!(super::parse_race_id("352386"), Some(352386));
         assert_eq!(super::parse_race_id("https://lowfuelmotorsport.com/events/1138/race/352386"), Some(352386));
+    }
+}
+
+#[cfg(test)]
+mod acc_list_tests {
+    use crate::acc::{AccCar, AccState};
+
+    #[test]
+    fn builds_list_from_acc() {
+        let mut st = AccState::default();
+        st.track_name = "spa".into();
+        st.cars.insert(0, AccCar { car_index: 0, race_number: 22, car_model: 1, team_name: "T".into(), drivers: vec!["Max Muster".into(), "Eva Beispiel".into()] });
+        st.cars.insert(1, AccCar { car_index: 1, race_number: 7, car_model: 1, team_name: "Team X".into(), drivers: vec![] });
+        let s = super::session_from_acc(&st).unwrap();
+        assert_eq!(s.drivers[0].display(), "#7 Team X");
+        assert_eq!(s.drivers[1].display(), "#22 Max Muster / Eva Beispiel");
+        assert!(super::session_from_acc(&AccState::default()).is_none());
     }
 }
