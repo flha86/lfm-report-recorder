@@ -21,6 +21,10 @@ pub struct LfmDriver {
 
 impl LfmDriver {
     pub fn display(&self) -> String {
+        if self.race_number < 0 {
+            // Nur über den ACC-Fokus bekanntes Fahrzeug
+            return self.first_name.clone();
+        }
         let mut s = format!("#{} {} {}", self.race_number, self.first_name, self.last_name)
             .trim_end()
             .to_string();

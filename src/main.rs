@@ -15,6 +15,7 @@ use eframe::egui::{self, Color32, RichText};
 use lfm::{LfmDriver, LfmSession};
 use recorder::{Job, Plan, View, fmt_time};
 use std::sync::mpsc::{Receiver, channel};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,8 @@ struct App {
     /// Fahrzeugliste aus ACC angefordert – wird nach kurzer Wartezeit übernommen
     acc_list_pending: Option<Instant>,
     acc_list_last_request: Instant,
+    /// Manuelle Zuordnung Startnummer -> ACC-Fahrzeugindex (über den Fokus in ACC)
+    manual_map: HashMap<i32, u16>,
 
     me: Option<i32>,
     reported: Option<i32>,
@@ -85,6 +88,7 @@ impl App {
             lfm_rx: None,
             acc_list_pending: None,
             acc_list_last_request: Instant::now(),
+            manual_map: HashMap::new(),
             me: None,
             reported: None,
             third_party: false,
@@ -255,7 +259,7 @@ impl App {
                     }
                     None => {
                         self.lfm_status = format!(
-                            "ACC hat keine Fahrzeuge gemeldet (Entry-List-Pakete: {}, Fahrzeugdaten: {}, Car-Updates: {}{}). Replay einmal kurz abspielen und erneut versuchen.",
+                            "ACC hat keine Fahrzeuge gemeldet (Entry-List-Pakete: {}, Fahrzeugdaten: {}, Car-Updates: {}{}). Bei gespeicherten Replays liefert ACC keine Fahrzeugliste – Fahrzeuge dann unten über „Fokus übernehmen“ zuordnen.",
                             st.packet_counts[4],
                             st.packet_counts[6],
                             st.packet_counts[3],
@@ -277,6 +281,7 @@ impl App {
     }
 
     fn apply_session(&mut self, s: LfmSession, me: Option<i32>) {
+        self.manual_map.clear();
         self.me = me;
         self.reported = None;
         self.involved_other = None;
@@ -322,7 +327,7 @@ impl App {
         let Some(acc) = self.acc.clone() else { return };
         let mut views = Vec::new();
         for (label, rn, cam) in self.planned_views() {
-            let Some(idx) = acc_state.car_index_for_race_number(rn) else { continue };
+            let Some(idx) = resolve_car(acc_state, &self.manual_map, rn) else { continue };
             let (set, c) = split_cam(&cam);
             views.push(View { label, car_index: idx, camera_set: set, camera: c });
         }
@@ -383,6 +388,76 @@ fn session_from_acc(st: &AccState) -> Option<LfmSession> {
     })
 }
 
+/// ACC-Fahrzeugindex zu einer Startnummer. Negative Nummern stehen für Fahrzeuge, die nur über den
+/// ACC-Fokus bekannt sind (Index = -rn - 1). Sonst: ACC-Entry-List, danach manuelle Zuordnung.
+fn resolve_car(acc: &AccState, map: &HashMap<i32, u16>, rn: i32) -> Option<u16> {
+    if rn < 0 {
+        return Some((-rn - 1) as u16);
+    }
+    acc.car_index_for_race_number(rn).or_else(|| map.get(&rn).copied())
+}
+
+fn focus_label(acc: &AccState, idx: i32) -> String {
+    if idx < 0 {
+        return "–".into();
+    }
+    match acc.cars.get(&(idx as u16)) {
+        Some(c) if c.race_number > 0 => format!("#{}", c.race_number),
+        _ => format!("Index {idx}"),
+    }
+}
+
+/// Übernimmt das in ACC fokussierte Fahrzeug für eine Rolle (gespeicherte Replays liefern keine Entry-List).
+/// - ACC kennt die Startnummer und sie steht in der Liste → Fahrer direkt auswählen
+/// - Rolle hat schon einen Fahrer aus der LFM-Liste, der in ACC fehlt → diesen Fahrer mit dem Fahrzeug verknüpfen
+/// - sonst → Fahrzeug als „ACC-Index n“ anlegen und auswählen
+fn take_focus(
+    slot: &mut Option<i32>,
+    acc: &AccState,
+    session: &mut Option<LfmSession>,
+    map: &mut HashMap<i32, u16>,
+    extra: &mut Vec<(i32, Role)>,
+) {
+    let idx = acc.realtime.focused_car_index;
+    if idx < 0 {
+        return;
+    }
+    let idx = idx as u16;
+    if let Some(c) = acc.cars.get(&idx) {
+        if c.race_number > 0
+            && session.as_ref().map(|s| s.drivers.iter().any(|d| d.race_number == c.race_number)).unwrap_or(false)
+        {
+            *slot = Some(c.race_number);
+            return;
+        }
+    }
+    if let Some(rn) = *slot {
+        if rn > 0 && acc.car_index_for_race_number(rn).is_none() {
+            // Andere Fahrer, die schon auf dieses Fahrzeug zeigen, lösen
+            map.retain(|k, v| *k == rn || *v != idx);
+            map.insert(rn, idx);
+            return;
+        }
+    }
+    let rn = -(idx as i32) - 1;
+    let s = session.get_or_insert_with(|| LfmSession {
+        event_name: "ACC-Fokus".into(),
+        split: 1,
+        split_count: 1,
+        ..Default::default()
+    });
+    if !s.drivers.iter().any(|d| d.race_number == rn) {
+        s.drivers.push(LfmDriver {
+            race_number: rn,
+            first_name: format!("Fahrzeug ACC-Index {idx}"),
+            split: 1,
+            ..Default::default()
+        });
+        extra.push((rn, Role::None));
+    }
+    *slot = Some(rn);
+}
+
 fn parse_race_id(s: &str) -> Option<u64> {
     // Akzeptiert reine ID oder einen LFM-Link – nimmt die längste Ziffernfolge
     s.split(|c: char| !c.is_ascii_digit())
@@ -397,11 +472,15 @@ fn driver_combo(
     value: &mut Option<i32>,
     drivers: &[LfmDriver],
     acc: &AccState,
+    map: &HashMap<i32, u16>,
     exclude: &[Option<i32>],
 ) {
     let text = value
         .and_then(|rn| drivers.iter().find(|d| d.race_number == rn))
-        .map(|d| d.display())
+        .map(|d| match map.get(&d.race_number) {
+            Some(i) if acc.car_index_for_race_number(d.race_number).is_none() => format!("{}  → ACC-Index {i}", d.display()),
+            _ => d.display(),
+        })
         .unwrap_or_else(|| "– auswählen –".into());
     egui::ComboBox::from_id_salt(id)
         .width(360.0)
@@ -412,10 +491,13 @@ fn driver_combo(
                 if exclude.contains(&Some(d.race_number)) && *value != Some(d.race_number) {
                     continue;
                 }
-                let in_acc = acc.car_index_for_race_number(d.race_number).is_some();
                 let mut label = d.display();
-                if acc.connected && !in_acc {
-                    label.push_str("  (nicht im Replay)");
+                if d.race_number > 0 {
+                    if let Some(i) = map.get(&d.race_number).filter(|_| acc.car_index_for_race_number(d.race_number).is_none()) {
+                        label.push_str(&format!("  → ACC-Index {i}"));
+                    } else if acc.connected && acc.car_index_for_race_number(d.race_number).is_none() {
+                        label.push_str("  (nicht zugeordnet)");
+                    }
                 }
                 ui.selectable_value(value, Some(d.race_number), label);
             }
@@ -537,43 +619,56 @@ impl eframe::App for App {
                     ui.set_min_width(ui.available_width());
                     ui.strong("2 · Beteiligte Fahrer");
                     let drivers = self.session.as_ref().map(|s| s.drivers.clone()).unwrap_or_default();
+                    let focus_idx = acc.realtime.focused_car_index;
+                    let can_focus = acc.connected && focus_idx >= 0;
+                    let focus_btn_text = format!("◎ Fokus übernehmen ({})", focus_label(&acc, focus_idx));
+                    let focus_tip = "Übernimmt das Auto, das in ACC gerade im Fokus ist. Bei gespeicherten Replays liefert ACC keine Fahrzeugliste: \
+                                     in ACC auf das Auto schalten und hier klicken. Ist ein LFM-Fahrer ausgewählt, wird er mit diesem Auto verknüpft.";
                     if drivers.is_empty() {
-                        ui.label("Erst die LFM-Entrylist oder die Fahrzeugliste aus dem ACC-Replay laden.");
-                    } else {
+                        ui.label(RichText::new("LFM-Entrylist laden, Fahrzeugliste aus ACC laden oder – bei gespeicherten Replays – die Fahrzeuge über den Fokus in ACC zuordnen.").weak());
+                    }
+                    {
+                        let App { me, reported, involved_other, third_party, session, manual_map, extra, .. } = self;
                         egui::Grid::new("roles").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                            ui.label("Ich (meldender Fahrer):");
-                            ui.horizontal(|ui| {
-                                driver_combo(ui, "me", &mut self.me, &drivers, &acc, &[self.reported, self.involved_other]);
-                                let focused = acc
-                                    .cars
-                                    .get(&(acc.realtime.focused_car_index.max(0) as u16))
-                                    .map(|c| c.race_number)
-                                    .filter(|rn| drivers.iter().any(|d| d.race_number == *rn));
-                                if ui
-                                    .add_enabled(focused.is_some(), egui::Button::new("= fokussiertes Fahrzeug"))
-                                    .on_hover_text("Übernimmt das Fahrzeug, das in ACC gerade im Fokus ist (im eigenen Replay meist dein Auto).")
-                                    .clicked()
-                                {
-                                    self.me = focused;
-                                }
-                            });
-                            ui.end_row();
-                            ui.label("Gemeldeter Fahrer:");
-                            driver_combo(ui, "reported", &mut self.reported, &drivers, &acc, &[self.me, self.involved_other]);
-                            ui.end_row();
-                            ui.label("");
-                            ui.checkbox(&mut self.third_party, "Ich bin Drittpartei (nicht direkt beteiligt)");
-                            ui.end_row();
-                            if self.third_party {
-                                ui.label("Zweiter direkt Beteiligter:");
-                                driver_combo(ui, "other", &mut self.involved_other, &drivers, &acc, &[self.me, self.reported]);
+                            let row = |ui: &mut egui::Ui, label: &str, id: &str, slot: &mut Option<i32>, ex: [Option<i32>; 2],
+                                           session: &mut Option<LfmSession>, map: &mut HashMap<i32, u16>, extra: &mut Vec<(i32, Role)>| {
+                                ui.label(label);
+                                ui.horizontal(|ui| {
+                                    driver_combo(ui, id, slot, &drivers, &acc, map, &ex);
+                                    if ui.add_enabled(can_focus, egui::Button::new(&focus_btn_text)).on_hover_text(focus_tip).clicked() {
+                                        take_focus(slot, &acc, session, map, extra);
+                                    }
+                                });
                                 ui.end_row();
+                            };
+                            row(ui, "Ich (meldender Fahrer):", "me", me, [*reported, *involved_other], session, manual_map, extra);
+                            row(ui, "Gemeldeter Fahrer:", "reported", reported, [*me, *involved_other], session, manual_map, extra);
+                            ui.label("");
+                            ui.checkbox(third_party, "Ich bin Drittpartei (nicht direkt beteiligt)");
+                            ui.end_row();
+                            if *third_party {
+                                row(ui, "Zweiter direkt Beteiligter:", "other", involved_other, [*me, *reported], session, manual_map, extra);
                             }
                         });
-
+                    }
+                    let drivers = self.session.as_ref().map(|s| s.drivers.clone()).unwrap_or_default();
+                    {
                         if self.third_party {
                             ui.collapsing("Zusätzliche Fahrersichten", |ui| {
                                 ui.label(RichText::new("Weitere Fahrzeuge, die im Video zu sehen sein sollen (Far Chase).").weak());
+                                if ui
+                                    .add_enabled(can_focus, egui::Button::new(format!("+ Fokus-Fahrzeug als Zusatzsicht ({})", focus_label(&acc, focus_idx))))
+                                    .clicked()
+                                {
+                                    let mut slot = None;
+                                    let App { session, manual_map, extra, .. } = self;
+                                    take_focus(&mut slot, &acc, session, manual_map, extra);
+                                    if let Some(rn) = slot {
+                                        if let Some(e) = self.extra.iter_mut().find(|(r, _)| *r == rn) {
+                                            e.1 = Role::Extra;
+                                        }
+                                    }
+                                }
                                 let fixed = [self.me, self.reported, self.involved_other];
                                 egui::Grid::new("extras").num_columns(3).show(ui, |ui| {
                                     let mut col = 0;
@@ -619,7 +714,7 @@ impl eframe::App for App {
                         "Aktuelle Position: {}{}  ·  Fokus: Fahrzeug {}  ·  Kamera: {}/{}",
                         fmt_time(rt.current_time_ms()),
                         if rt.replay_playing { " (Replay)" } else { " (Session)" },
-                        acc.cars.get(&(rt.focused_car_index.max(0) as u16)).map(|c| format!("#{}", c.race_number)).unwrap_or("–".into()),
+                        focus_label(&acc, rt.focused_car_index),
                         rt.camera_set,
                         rt.camera
                     ));
@@ -632,8 +727,8 @@ impl eframe::App for App {
                 let total = clip * views.len() as f32;
                 let missing: Vec<String> = views
                     .iter()
-                    .filter(|(_, rn, _)| acc.car_index_for_race_number(*rn).is_none())
-                    .map(|(_, rn, _)| format!("#{rn}"))
+                    .filter(|(_, rn, _)| resolve_car(&acc, &self.manual_map, *rn).is_none())
+                    .map(|(_, rn, _)| format!("#{rn} (mit „Fokus übernehmen“ zuordnen)"))
                     .collect();
                 let mut problems = Vec::new();
                 if !acc.connected {
@@ -658,7 +753,7 @@ impl eframe::App for App {
                     ui.set_min_width(ui.available_width());
                     ui.strong("4 · Aufnahmeplan");
                     for (i, (label, rn, cam)) in views.iter().enumerate() {
-                        let ok = acc.car_index_for_race_number(*rn).is_some();
+                        let ok = resolve_car(&acc, &self.manual_map, *rn).is_some();
                         ui.horizontal(|ui| {
                             ui.label(format!("{}.", i + 1));
                             ui.label(RichText::new(label).color(if ok || !acc.connected { Color32::LIGHT_GRAY } else { Color32::from_rgb(220, 120, 90) }));
@@ -888,5 +983,39 @@ mod acc_list_tests {
         assert_eq!(s.drivers[0].display(), "#7 Team X");
         assert_eq!(s.drivers[1].display(), "#22 Max Muster / Eva Beispiel");
         assert!(super::session_from_acc(&AccState::default()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    use crate::acc::AccState;
+
+    #[test]
+    fn take_focus_without_entry_list() {
+        let mut acc = AccState::default();
+        acc.connected = true;
+        let (mut session, mut map, mut extra) = (None, HashMap::new(), Vec::new());
+
+        // Ohne Liste: Fahrzeug wird als ACC-Index angelegt
+        acc.realtime.focused_car_index = 7;
+        let mut me = None;
+        take_focus(&mut me, &acc, &mut session, &mut map, &mut extra);
+        assert_eq!(me, Some(-8));
+        assert_eq!(resolve_car(&acc, &map, -8), Some(7));
+        assert_eq!(session.as_ref().unwrap().drivers[0].display(), "Fahrzeug ACC-Index 7");
+
+        // Mit LFM-Fahrer, der in ACC fehlt: Verknüpfung
+        session.as_mut().unwrap().drivers.push(LfmDriver { race_number: 44, first_name: "A".into(), last_name: "B".into(), ..Default::default() });
+        acc.realtime.focused_car_index = 3;
+        let mut reported = Some(44);
+        take_focus(&mut reported, &acc, &mut session, &mut map, &mut extra);
+        assert_eq!(reported, Some(44));
+        assert_eq!(resolve_car(&acc, &map, 44), Some(3));
+
+        // Umverknüpfen auf ein anderes Fahrzeug
+        acc.realtime.focused_car_index = 5;
+        take_focus(&mut reported, &acc, &mut session, &mut map, &mut extra);
+        assert_eq!(resolve_car(&acc, &map, 44), Some(5));
     }
 }
