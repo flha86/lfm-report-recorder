@@ -573,6 +573,11 @@ fn take_focus(
     *slot = Some(rn);
 }
 
+/// ACC meldet die Replay-Zeit erst, wenn das Replay nach dem Laden bzw. Verbinden einmal gelaufen ist.
+fn replay_time_unknown(acc: &AccState) -> bool {
+    acc.realtime.replay_playing && acc.realtime.current_time_ms() <= 0.0
+}
+
 fn parse_race_id(s: &str) -> Option<u64> {
     // Akzeptiert reine ID oder einen LFM-Link – nimmt die längste Ziffernfolge
     s.split(|c: char| !c.is_ascii_digit())
@@ -1011,6 +1016,13 @@ impl App {
                     ui.add(egui::DragValue::new(&mut self.cfg.after_s).range(1.0..=120.0).speed(0.5).suffix(" s"));
                 });
             });
+            if acc.connected && replay_time_unknown(acc) {
+                theme::note(
+                    ui,
+                    WARN,
+                    "⚠ ACC meldet noch keine Replay-Zeit. Nach dem Laden des Replays (oder nach dem Start des Tools) das Replay in ACC erst ein paar Sekunden abspielen – erst dann kennt ACC die Zeit.",
+                );
+            }
             theme::hint(ui, "Replay in ACC zum Vorfall spulen und „Aufnahme starten“ klicken – diese Position ist der Bezugspunkt.");
         });
 
@@ -1028,6 +1040,8 @@ impl App {
             problems.push("ACC ist nicht verbunden".to_string());
         } else if acc.readonly {
             problems.push("ACC-Verbindung ist nur lesend (commandPassword prüfen)".into());
+        } else if replay_time_unknown(acc) {
+            problems.push("ACC meldet noch keine Replay-Zeit – Replay in ACC ein paar Sekunden abspielen, dann zum Vorfall spulen".into());
         }
         if self.me.is_none() {
             problems.push("Eigenes Fahrzeug fehlt".into());
