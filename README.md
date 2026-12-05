@@ -10,6 +10,10 @@ Replay in ACC abspielen, Fahrer- und Kamerasichten wechseln, OBS-Aufnahme starte
 - **Ohne LFM**: „Fahrzeugliste aus ACC-Replay laden“ liest Startnummern und Fahrernamen direkt aus dem geladenen
   Replay über die Broadcasting-API. Damit lässt sich auch ohne LFM-Session aufnehmen (z. B. für andere Ligen).
   „= fokussiertes Fahrzeug“ übernimmt das Auto, das in ACC gerade im Fokus ist, als eigenes Fahrzeug.
+- **Gespeicherte Replays**: ACC liefert bei einem aus dem Menü geladenen Replay keine Fahrzeugliste über die
+  Broadcasting-API. Dann in ACC auf das jeweilige Auto schalten und im Tool bei der Rolle **„Fokus übernehmen“** klicken.
+  Ist dort schon ein Fahrer aus der LFM-Liste gewählt, wird er mit diesem Auto verknüpft (Name bleibt im Video-Plan).
+  Im Replay direkt auf dem Server (vor dem Verlassen der Session) funktioniert die Zuordnung automatisch.
 - **Rollen**: eigenes Fahrzeug (automatisch über die Steam-ID), gemeldeter Fahrer.
   Mit dem Haken **„Ich bin Drittpartei“** wählst du den zweiten direkt Beteiligten und beliebig viele zusätzliche Fahrersichten aus.
 - **Sichten nach Guideline**:
