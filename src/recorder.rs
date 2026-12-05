@@ -210,40 +210,38 @@ pub fn seek_replay(
     Ok(None)
 }
 
-/// Steuerung der Replay-Leiste in ACC über Pfeiltasten + Enter (Position wird vom linken Rand gezählt).
-/// Reihenfolge der anwählbaren Schaltflächen (von links): Reverse, HUD, Results, −5 s, Pause, +5 s,
+/// Steuerung der Replay-Leiste in ACC über Pfeiltasten + Enter (Position wird vom rechten Rand gezählt).
+/// Reihenfolge der Schaltflächen (von links): Quit, Reverse, HUD, Results, −5 s, Pause, +5 s,
 /// Speed <, Speed >, Car <, Car >, Kamera hoch, Kamera runter.
 pub mod bar {
     use crate::keys::{KeyCombo, scancode};
     use std::thread;
     use std::time::Duration;
 
-    // Per Pfeiltasten erreichbar (von links): Reverse, HUD, Results, −5 s, Pause, +5 s,
-    // Speed <, Speed >, Car <, Car >, Kamera hoch, Kamera runter. „Quit Replay“ ist nicht anwählbar.
-    pub const MINUS5: i32 = 3;
-    pub const PAUSE: i32 = 4;
-    pub const PLUS5: i32 = 5;
-    pub const CAR_PREV: i32 = 8;
-    pub const CAR_NEXT: i32 = 9;
-    pub const LAST: i32 = 11;
+    pub const MINUS5: i32 = 4;
+    pub const PAUSE: i32 = 5;
+    pub const PLUS5: i32 = 6;
+    pub const CAR_PREV: i32 = 9;
+    pub const CAR_NEXT: i32 = 10;
+    pub const LAST: i32 = 12;
 
     fn key(name: &str) -> KeyCombo {
         debug_assert!(scancode(name).is_some());
         KeyCombo { key: name.into(), ..Default::default() }
     }
 
-    /// Fährt ganz nach links an den Rand („Reverse“) und zählt von dort nach
-    /// rechts zur Zielposition. Der erste Tastendruck aktiviert die Leiste auf „Pause“; von jeder
-    /// Position reichen LAST + 2 Schritte nach links sicher bis zum Rand.
+    /// Fährt ganz nach rechts an den Rand und zählt von dort mit Pfeil links zur Zielposition.
+    /// LAST + 1 Schritte reichen von jeder Position (+1 für den Tastendruck, der die Leiste aktiviert).
+    /// Der Weg über den linken Rand funktioniert in ACC nicht (die Auswahl bewegt sich dabei nicht).
     pub fn goto(target: i32, gap_ms: u64) {
         let right = key("Right");
         let left = key("Left");
-        for _ in 0..(LAST + 2) {
-            left.tap(30);
+        for _ in 0..(LAST + 1) {
+            right.tap(30);
             thread::sleep(Duration::from_millis(gap_ms));
         }
-        for _ in 0..target {
-            right.tap(30);
+        for _ in 0..(LAST - target) {
+            left.tap(30);
             thread::sleep(Duration::from_millis(gap_ms));
         }
     }
