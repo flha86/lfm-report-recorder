@@ -8,10 +8,12 @@ mod keys;
 mod lfm;
 mod obs;
 mod recorder;
+mod theme;
 
 use acc::{AccClient, AccConfig, AccState};
 use config::{Config, split_cam};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, FontId, RichText};
+use theme::{ACCENT, MUTED, TEXT, DANGER, WARN};
 use lfm::{LfmDriver, LfmSession};
 
 use recorder::{Job, Plan, View, fmt_time};
@@ -23,11 +25,17 @@ use std::time::{Duration, Instant};
 const MAX_VIDEO_S: f32 = 180.0;
 
 fn main() -> eframe::Result<()> {
+    #[allow(unused_mut)]
+    let mut size = [1040.0, 880.0];
+    #[cfg(debug_assertions)]
+    if let Some(h) = std::env::var("LFMRR_H").ok().and_then(|h| h.parse().ok()) {
+        size[1] = h; // nur für Screenshots im Debug-Build
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("LFM Report Recorder (ACC)")
-            .with_inner_size([980.0, 820.0])
-            .with_min_inner_size([760.0, 600.0])
+            .with_inner_size(size)
+            .with_min_inner_size([720.0, 560.0])
             .with_icon(egui::IconData {
                 rgba: include_bytes!("../assets/icon_256.rgba").to_vec(),
                 width: 256,
@@ -40,6 +48,13 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Record,
+    Settings,
+    Guideline,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,12 +96,18 @@ struct App {
     obs_rx: Option<Receiver<Result<String, String>>>,
 
     job: Option<Job>,
-    show_settings: bool,
+    tab: Tab,
+    logo: egui::TextureHandle,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        theme::install(&cc.egui_ctx);
+        let logo = cc.egui_ctx.load_texture(
+            "lfm-logo",
+            egui::ColorImage::from_rgba_unmultiplied([165, 64], include_bytes!("../assets/lfm_logo_h64.rgba")),
+            egui::TextureOptions::LINEAR,
+        );
         let cfg = Config::load();
         let mut app = App {
             race_id_input: cfg.last_race_id.clone(),
@@ -113,8 +134,31 @@ impl App {
             obs_status: String::new(),
             obs_rx: None,
             job: None,
-            show_settings: false,
+            tab: Tab::Record,
+            logo,
         };
+        // Nur für Screenshots im Debug-Build: Beispieldaten und Start-Reiter per Umgebungsvariable
+        #[cfg(debug_assertions)]
+        if std::env::var("LFMRR_DEMO").is_ok() {
+            let mut sess = LfmSession { event_name: "Demo".into(), split: 1, split_count: 1, ..Default::default() };
+            for (rn, f, l) in [(17, "Florian", "Hammerl"), (44, "Max", "Mustermann"), (9, "Erika", "Beispiel")] {
+                sess.drivers.push(LfmDriver { race_number: rn, first_name: f.into(), last_name: l.into(), car_class: "GT3".into(), ..Default::default() });
+            }
+            app.manual_map.insert(17, 7);
+            app.manual_map.insert(44, 4);
+            app.me = Some(17);
+            app.reported = Some(44);
+            app.cockpit_views = true;
+            app.session = Some(sess);
+        }
+        #[cfg(debug_assertions)]
+        if let Ok(t) = std::env::var("LFMRR_TAB") {
+            app.tab = match t.as_str() {
+                "settings" => Tab::Settings,
+                "guideline" => Tab::Guideline,
+                _ => Tab::Record,
+            };
+        }
         app.connect_acc();
         app
     }
@@ -344,120 +388,6 @@ impl App {
         });
     }
 
-    fn replay_control_ui(&mut self, ui: &mut egui::Ui, acc: &AccState) {
-        ui.strong("Replay-Steuerung (gespeicherte Replays)");
-        ui.label(RichText::new("Wird nur genutzt, wenn ACC die direkten Befehle nicht annimmt. Bei jedem Test wird ACC kurz in den Vordergrund geholt.").weak());
-        ui.horizontal(|ui| {
-            ui.label("Play/Pause:");
-            let txt = if self.capturing_key { "Taste drücken … (Esc = Abbruch)".to_string() } else { self.cfg.key_play_pause.label() };
-            if ui.button(txt).on_hover_text("Klicken und dann die Taste drücken, die in ACC Play/Pause ist").clicked() {
-                self.capturing_key = true;
-            }
-            if ui.add_enabled(!self.cfg.key_play_pause.is_empty(), egui::Button::new("Test")).clicked() {
-                let k = self.cfg.key_play_pause.clone();
-                self.run_replay_test("Play/Pause", move |_| {
-                    k.tap(60);
-                    "Taste gesendet".into()
-                });
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Modus:");
-            egui::ComboBox::from_id_salt("replay_mode")
-                .selected_text(match self.cfg.replay_mode.as_str() {
-                    "keys" => "Nur Tastatur",
-                    "api" => "Nur direkte ACC-Befehle",
-                    _ => "Automatisch",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.cfg.replay_mode, "auto".to_string(), "Automatisch")
-                        .on_hover_text("Gespeichertes Replay (keine Fahrzeugliste von ACC) → Tastatur, sonst direkte Befehle");
-                    ui.selectable_value(&mut self.cfg.replay_mode, "keys".to_string(), "Nur Tastatur");
-                    ui.selectable_value(&mut self.cfg.replay_mode, "api".to_string(), "Nur direkte ACC-Befehle");
-                });
-            let detected = acc.realtime.replay_playing && acc.known_cars() == 0;
-            if self.cfg.replay_mode == "auto" && acc.connected {
-                ui.label(RichText::new(if detected { "→ gespeichertes Replay: Tastatur" } else { "→ Session: direkte Befehle" }).weak());
-            }
-        });
-        ui.checkbox(&mut self.cfg.use_replay_bar, "Replay per Tastatur steuern: Leiste (Pfeile + Enter) für −5 s/Play, Shift+Pfeile für Autowechsel");
-        ui.horizontal(|ui| {
-            ui.label("Pause zwischen Tastendrücken:");
-            ui.add(egui::DragValue::new(&mut self.cfg.bar_gap_ms).range(30..=500).suffix(" ms"));
-        });
-        ui.horizontal(|ui| {
-            ui.label("Leiste testen:");
-            let gap = self.cfg.bar_gap_ms;
-            if ui.button("−5 Seconds").clicked() {
-                self.run_replay_test("Leiste −5 s", move |_| {
-                    recorder::bar::goto(recorder::bar::MINUS5, gap);
-                    recorder::bar::enter(gap);
-                    "Pfeile + Enter gesendet".into()
-                });
-            }
-            if ui.button("Nächstes Auto (Shift+Rechts)").clicked() {
-                self.run_replay_test("Nächstes Auto", move |_| {
-                    recorder::bar::next_car(gap);
-                    "Shift+Pfeil rechts gesendet".into()
-                });
-            }
-            if ui.button("Eigenes Auto (Shift+Hoch)").clicked() {
-                self.run_replay_test("Eigenes Auto", move |_| {
-                    recorder::bar::own_car(gap);
-                    "Shift+Pfeil hoch gesendet".into()
-                });
-            }
-            if ui.button("Pause/Play").clicked() {
-                self.run_replay_test("Leiste Pause", move |_| {
-                    recorder::bar::goto(recorder::bar::PAUSE, gap);
-                    recorder::bar::enter(gap);
-                    "Pfeile + Enter gesendet".into()
-                });
-            }
-        });
-
-        ui.add_space(6.0);
-        ui.strong("Direkte ACC-Befehle testen");
-        if self.test_focus_idx < 0 {
-            self.test_focus_idx = acc.realtime.focused_car_index.max(0);
-        }
-        ui.horizontal(|ui| {
-            ui.label("Fokus auf Index:");
-            ui.add(egui::DragValue::new(&mut self.test_focus_idx).range(0..=2000));
-            if ui.add_enabled(acc.connected, egui::Button::new("Test")).on_hover_text("Probiert den Index so und ±1000").clicked() {
-                let idx = self.test_focus_idx as u16;
-                self.run_replay_test("Fokus", move |a| {
-                    let c = std::sync::atomic::AtomicBool::new(false);
-                    match recorder::focus_car(a, idx, None, &c) {
-                        Ok(Some(v)) => format!("✔ ACC hat gewechselt (akzeptiert Index {v})"),
-                        Ok(None) => "✖ kein Wechsel".into(),
-                        Err(e) => e,
-                    }
-                });
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Replay-Sprung 15 s zurück:");
-            if ui.add_enabled(acc.connected, egui::Button::new("Test")).on_hover_text("Probiert Replay-Zeit und Session-Zeit als Basis").clicked() {
-                self.run_replay_test("Replay-Sprung", move |a| {
-                    let c = std::sync::atomic::AtomicBool::new(false);
-                    let rt = a.snapshot().realtime;
-                    let target = rt.current_time_ms() - 15000.0;
-                    let cam = (rt.camera_set.clone(), rt.camera.clone());
-                    match recorder::seek_replay(a, target, 20000.0, rt.focused_car_index.max(0), (&cam.0, &cam.1), None, &c) {
-                        Ok(Some(b)) => format!("✔ Sprung funktioniert ({b:?}-Zeit)"),
-                        Ok(None) => "✖ kein Sprung".into(),
-                        Err(e) => e,
-                    }
-                });
-            }
-        });
-        let r = self.test_result.lock().unwrap().clone();
-        if !r.is_empty() {
-            ui.monospace(r);
-        }
-    }
-
     fn test_obs(&mut self) {
         let (h, p, pw) = (self.cfg.obs_host.clone(), self.cfg.obs_port, self.cfg.obs_password.clone());
         let (tx, rx) = channel();
@@ -638,6 +568,7 @@ fn driver_combo(
     acc: &AccState,
     map: &HashMap<i32, u16>,
     exclude: &[Option<i32>],
+    width: f32,
 ) {
     let text = value
         .and_then(|rn| drivers.iter().find(|d| d.race_number == rn))
@@ -647,7 +578,8 @@ fn driver_combo(
         })
         .unwrap_or_else(|| "– auswählen –".into());
     egui::ComboBox::from_id_salt(id)
-        .width(360.0)
+        .width(width)
+        .truncate()
         .selected_text(text)
         .show_ui(ui, |ui| {
             ui.selectable_value(value, None, "– keiner –");
@@ -669,28 +601,65 @@ fn driver_combo(
 }
 
 fn camera_combo(ui: &mut egui::Ui, id: &str, value: &mut String, acc: &AccState) {
-    egui::ComboBox::from_id_salt(id)
-        .width(220.0)
-        .selected_text(value.clone())
-        .show_ui(ui, |ui| {
-            if acc.camera_sets.is_empty() {
-                ui.label("Kameras werden geladen, sobald ACC verbunden ist");
-            }
-            for (set, cams) in &acc.camera_sets {
-                for c in cams {
-                    let v = format!("{set}/{c}");
-                    ui.selectable_value(value, v.clone(), v);
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_id_salt(id)
+            .width(220.0)
+            .truncate()
+            .selected_text(value.clone())
+            .show_ui(ui, |ui| {
+                if acc.camera_sets.is_empty() {
+                    ui.label("Kameras werden geladen, sobald ACC verbunden ist");
                 }
-            }
-        });
-    ui.add(egui::TextEdit::singleline(value).desired_width(160.0));
+                for (set, cams) in &acc.camera_sets {
+                    for c in cams {
+                        let v = format!("{set}/{c}");
+                        ui.selectable_value(value, v.clone(), v);
+                    }
+                }
+            });
+        ui.add(text_field(value).desired_width(170.0));
+    });
 }
 
-fn status_dot(ui: &mut egui::Ui, ok: bool, text: &str) {
-    let c = if ok { Color32::from_rgb(80, 200, 120) } else { Color32::from_rgb(220, 90, 80) };
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-    ui.painter().circle_filled(rect.center(), 5.0, c);
-    ui.label(text);
+/// Reiter in der Kopfzeile: fette Großbuchstaben, aktiver Reiter grün unterstrichen.
+fn tab_button(ui: &mut egui::Ui, current: &mut Tab, tab: Tab, text: &str) {
+    let selected = *current == tab;
+    let color = if selected { ACCENT } else { MUTED };
+    let r = ui.add(
+        egui::Label::new(RichText::new(text).font(FontId::new(15.0, theme::bold())).color(color))
+            .sense(egui::Sense::click()),
+    );
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if selected || r.hovered() {
+        let y = r.rect.bottom() + 4.0;
+        ui.painter().line_segment(
+            [egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)],
+            egui::Stroke::new(2.5_f32, if selected { ACCENT } else { theme::LINE }),
+        );
+    }
+    if r.clicked() {
+        *current = tab;
+    }
+}
+
+/// Einzeiliges Textfeld mit gleicher Höhe wie die Knöpfe.
+fn text_field(text: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).margin(egui::Margin::symmetric(8, 7))
+}
+
+/// Kleiner Umriss-Knopf für Nebenaktionen.
+fn small_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new(text).size(13.5)).min_size(egui::vec2(0.0, 26.0)))
+}
+
+/// Knopf mit grüner Kontur (sekundäre Hauptaktion).
+fn outline_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(text).color(if enabled { ACCENT } else { MUTED }))
+            .fill(theme::CARD)
+            .stroke(egui::Stroke::new(1.5_f32, if enabled { ACCENT } else { theme::LINE })),
+    )
 }
 
 impl eframe::App for App {
@@ -713,293 +682,89 @@ impl eframe::App for App {
             }
         }
         let acc = self.acc_state();
-        let running = self.job.as_ref().map(|j| j.progress.lock().unwrap().running).unwrap_or(false);
 
-        // ------------------------------------------------------------ Statusleiste
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.heading("LFM Report Recorder");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.toggle_value(&mut self.show_settings, "⚙ Einstellungen");
-                });
-            });
-            ui.horizontal(|ui| {
-                let acc_text = if acc.connected {
-                    format!(
-                        "ACC verbunden · {} · {} Fahrzeuge · {}",
-                        if acc.track_name.is_empty() { "–" } else { &acc.track_name },
-                        acc.known_cars(),
-                        if acc.realtime.replay_playing { "Replay läuft" } else { "kein Replay aktiv" }
-                    )
-                } else {
-                    acc.error.clone().unwrap_or_else(|| self.acc_info.clone())
-                };
-                status_dot(ui, acc.connected && !acc.readonly, &acc_text);
-                if ui.small_button("neu verbinden").clicked() {
-                    self.connect_acc();
-                }
-                if acc.connected && ui.small_button("Fahrzeuge/Kameras neu laden").clicked() {
-                    if let Some(a) = &self.acc {
-                        let _ = a.request_entry_list();
-                        let _ = a.request_track_data();
-                    }
-                }
-                ui.separator();
-                status_dot(ui, self.obs_status.starts_with('✔'), if self.obs_status.is_empty() { "OBS nicht getestet" } else { &self.obs_status });
-                if ui.small_button("OBS testen").clicked() {
-                    self.test_obs();
-                }
-            });
-            ui.add_space(4.0);
-        });
-
-        if self.show_settings {
-            egui::SidePanel::right("settings").min_width(330.0).show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.settings_ui(ui, &acc));
-            });
-        }
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                // -------------------------------------------------------- Session
-                ui.group(|ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.strong("1 · Fahrerliste");
-                    ui.horizontal(|ui| {
-                        ui.label("Session-ID / Link:");
-                        let r = ui.add(egui::TextEdit::singleline(&mut self.race_id_input).desired_width(260.0));
-                        ui.label("Split:");
-                        ui.add(egui::DragValue::new(&mut self.split).range(1..=15));
-                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.add_enabled(self.lfm_rx.is_none(), egui::Button::new("Entrylist laden")).clicked() || enter {
-                            self.load_entrylist();
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("oder ohne LFM:").weak());
-                        let busy = self.acc_list_pending.is_some();
-                        if ui
-                            .add_enabled(acc.connected && !busy, egui::Button::new("Fahrzeugliste aus ACC-Replay laden"))
-                            .on_hover_text("Liest Startnummern und Fahrernamen direkt aus dem geladenen Replay. Dafür wird keine LFM-Session gebraucht.")
-                            .on_disabled_hover_text("Erst mit ACC verbinden und ein Replay laden")
-                            .clicked()
-                        {
-                            self.load_from_acc();
-                        }
-                    });
-                    if !self.lfm_status.is_empty() {
-                        ui.label(RichText::new(&self.lfm_status).weak());
-                    }
-                });
-
-                // -------------------------------------------------------- Fahrer
-                ui.group(|ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.strong("2 · Beteiligte Fahrer");
-                    let drivers = self.session.as_ref().map(|s| s.drivers.clone()).unwrap_or_default();
-                    let focus_idx = acc.realtime.focused_car_index;
-                    let can_focus = acc.connected && focus_idx >= 0;
-                    let focus_btn_text = format!("◎ Fokus übernehmen ({})", focus_label(&acc, focus_idx));
-                    let focus_tip = "Übernimmt das Auto, das in ACC gerade im Fokus ist. Bei gespeicherten Replays liefert ACC keine Fahrzeugliste: \
-                                     in ACC auf das Auto schalten und hier klicken. Ist ein LFM-Fahrer ausgewählt, wird er mit diesem Auto verknüpft.";
-                    if drivers.is_empty() {
-                        ui.label(RichText::new("LFM-Entrylist laden, Fahrzeugliste aus ACC laden oder – bei gespeicherten Replays – die Fahrzeuge über den Fokus in ACC zuordnen.").weak());
-                    }
-                    {
-                        let App { me, reported, involved_other, third_party, session, manual_map, extra, .. } = self;
-                        egui::Grid::new("roles").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                            let row = |ui: &mut egui::Ui, label: &str, id: &str, slot: &mut Option<i32>, ex: [Option<i32>; 2],
-                                           session: &mut Option<LfmSession>, map: &mut HashMap<i32, u16>, extra: &mut Vec<(i32, Role)>| {
-                                ui.label(label);
-                                ui.horizontal(|ui| {
-                                    driver_combo(ui, id, slot, &drivers, &acc, map, &ex);
-                                    if ui.add_enabled(can_focus, egui::Button::new(&focus_btn_text)).on_hover_text(focus_tip).clicked() {
-                                        take_focus(slot, &acc, session, map, extra);
-                                    }
-                                });
-                                ui.end_row();
-                            };
-                            row(ui, "Ich (meldender Fahrer):", "me", me, [*reported, *involved_other], session, manual_map, extra);
-                            row(ui, "Gemeldeter Fahrer:", "reported", reported, [*me, *involved_other], session, manual_map, extra);
-                            ui.label("");
-                            ui.checkbox(third_party, "Ich bin Drittpartei (nicht direkt beteiligt)");
-                            ui.end_row();
-                            if *third_party {
-                                row(ui, "Zweiter direkt Beteiligter:", "other", involved_other, [*me, *reported], session, manual_map, extra);
-                            }
-                        });
-                    }
-                    let drivers = self.session.as_ref().map(|s| s.drivers.clone()).unwrap_or_default();
-                    {
-                        if self.third_party {
-                            ui.collapsing("Zusätzliche Fahrersichten", |ui| {
-                                ui.label(RichText::new("Weitere Fahrzeuge, die im Video zu sehen sein sollen (Far Chase).").weak());
-                                if ui
-                                    .add_enabled(can_focus, egui::Button::new(format!("+ Fokus-Fahrzeug als Zusatzsicht ({})", focus_label(&acc, focus_idx))))
-                                    .clicked()
-                                {
-                                    let mut slot = None;
-                                    let App { session, manual_map, extra, .. } = self;
-                                    take_focus(&mut slot, &acc, session, manual_map, extra);
-                                    if let Some(rn) = slot {
-                                        if let Some(e) = self.extra.iter_mut().find(|(r, _)| *r == rn) {
-                                            e.1 = Role::Extra;
-                                        }
-                                    }
-                                }
-                                let fixed = [self.me, self.reported, self.involved_other];
-                                egui::Grid::new("extras").num_columns(3).show(ui, |ui| {
-                                    let mut col = 0;
-                                    for (rn, role) in self.extra.iter_mut() {
-                                        if fixed.contains(&Some(*rn)) {
-                                            *role = Role::None;
-                                            continue;
-                                        }
-                                        let label = drivers.iter().find(|d| d.race_number == *rn).map(|d| d.display()).unwrap_or_default();
-                                        let mut on = *role == Role::Extra;
-                                        if ui.checkbox(&mut on, label).changed() {
-                                            *role = if on { Role::Extra } else { Role::None };
-                                        }
-                                        col += 1;
-                                        if col % 3 == 0 {
-                                            ui.end_row();
-                                        }
-                                    }
-                                });
-                            });
-                        } else {
-                            for (_, role) in self.extra.iter_mut() {
-                                *role = Role::None;
-                            }
-                        }
-                        ui.checkbox(&mut self.cockpit_views, "Cockpit-Sichten mit Lenkrad ergänzen (bei Absicht / wenn Lenkeingaben entscheidend)");
-                        ui.checkbox(&mut self.top_view, "Optional: Sicht von oben auf den Verursacher");
-                    }
-                });
-
-                // -------------------------------------------------------- Zeit
-                ui.group(|ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.strong("3 · Zeitfenster um die aktuelle Replay-Position");
-                    ui.horizontal(|ui| {
-                        ui.label("Sekunden davor:");
-                        ui.add(egui::DragValue::new(&mut self.cfg.before_s).range(1.0..=120.0).speed(0.5).suffix(" s"));
-                        ui.label("Sekunden danach:");
-                        ui.add(egui::DragValue::new(&mut self.cfg.after_s).range(1.0..=120.0).speed(0.5).suffix(" s"));
-                    });
-                    let rt = &acc.realtime;
-                    ui.label(format!(
-                        "Aktuelle Position: {}{}  ·  Fokus: Fahrzeug {}  ·  Kamera: {}/{}",
-                        fmt_time(rt.current_time_ms()),
-                        if rt.replay_playing { " (Replay)" } else { " (Session)" },
-                        focus_label(&acc, rt.focused_car_index),
-                        rt.camera_set,
-                        rt.camera
-                    ));
-                    ui.label(RichText::new("Spule das Replay in ACC zum Vorfall und klicke dann auf „Aufnahme starten“. Diese Position ist der Bezugspunkt.").weak());
-                });
-
-                // -------------------------------------------------------- Plan
-                let views = self.planned_views();
-                let clip = self.cfg.before_s + self.cfg.after_s;
-                let total = clip * views.len() as f32 + if views.is_empty() { 0.0 } else { self.cfg.standings_tab_s };
-                let missing: Vec<String> = views
-                    .iter()
-                    .filter(|(_, rn, _)| resolve_car(&acc, &self.manual_map, *rn).is_none())
-                    .map(|(_, rn, _)| format!("#{rn} (mit „Fokus übernehmen“ zuordnen)"))
-                    .collect();
-                let mut problems = Vec::new();
-                if !acc.connected {
-                    problems.push("ACC ist nicht verbunden".to_string());
-                } else if acc.readonly {
-                    problems.push("ACC-Verbindung ist nur lesend (commandPassword)".into());
-                }
-                if self.me.is_none() {
-                    problems.push("Eigenes Fahrzeug fehlt".into());
-                }
-                if self.reported.is_none() {
-                    problems.push("Gemeldeter Fahrer fehlt".into());
-                }
-                if self.third_party && self.involved_other.is_none() {
-                    problems.push("Als Drittpartei beide direkt Beteiligten auswählen".into());
-                }
-                if acc.connected && !missing.is_empty() {
-                    problems.push(format!("Im ACC-Replay nicht gefunden: {}", missing.join(", ")));
-                }
-
-                ui.group(|ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.strong("4 · Aufnahmeplan");
-                    for (i, (label, rn, cam)) in views.iter().enumerate() {
-                        let ok = resolve_car(&acc, &self.manual_map, *rn).is_some();
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{}.", i + 1));
-                            ui.label(RichText::new(label).color(if ok || !acc.connected { Color32::LIGHT_GRAY } else { Color32::from_rgb(220, 120, 90) }));
-                            ui.label(RichText::new(format!("[{cam}] · {clip:.0} s")).weak());
-                        });
-                    }
-                    let col = if total > MAX_VIDEO_S { Color32::from_rgb(230, 160, 60) } else { Color32::LIGHT_GREEN };
-                    ui.label(RichText::new(format!("Videolänge: ca. {:.0} s (Guideline: max. 3 min)", total)).color(col));
-                    if total > MAX_VIDEO_S {
-                        ui.label(RichText::new("⚠ Zeitfenster verkürzen oder optionale Sichten abwählen – nur Blue-Flag-Fälle dürfen länger sein.").color(col));
-                    }
-                    for p in &problems {
-                        ui.label(RichText::new(format!("• {p}")).color(Color32::from_rgb(220, 120, 90)));
-                    }
-
+        // ------------------------------------------------------------ Kopfzeile
+        egui::TopBottomPanel::top("top")
+            .frame(egui::Frame::new().fill(theme::BG_DEEP).inner_margin(egui::Margin { left: 20, right: 20, top: 14, bottom: 12 }))
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(egui::Image::new(&self.logo).fit_to_exact_size(egui::vec2(77.0, 30.0)));
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if running {
-                            if ui.button(RichText::new("Abbrechen").size(18.0)).clicked() {
-                                if let Some(j) = &self.job {
-                                    j.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-                                }
-                            }
-                            if let Some(j) = &self.job {
-                                let g = j.progress.lock().unwrap();
-                                ui.spinner();
-                                ui.label(format!("Sicht {}/{}: {}", g.step, g.steps, g.current));
-                            }
-                        } else {
-                            let can = problems.is_empty() && !views.is_empty();
-                            if ui.add_enabled(can, egui::Button::new(RichText::new("Aufnahme starten").size(18.0))).clicked() {
-                                self.start_job(&acc);
-                            }
-                        }
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(RichText::new("REPORT RECORDER").font(FontId::new(22.0, theme::bold())).color(TEXT));
+                        ui.label(RichText::new("Reportvideos für Assetto Corsa Competizione").size(12.5).color(MUTED));
                     });
+                    ui.add_space(24.0);
+                    ui.spacing_mut().item_spacing.x = 22.0;
+                    tab_button(ui, &mut self.tab, Tab::Record, "AUFNAHME");
+                    tab_button(ui, &mut self.tab, Tab::Settings, "EINSTELLUNGEN");
+                    tab_button(ui, &mut self.tab, Tab::Guideline, "GUIDELINE");
                 });
-
-                // -------------------------------------------------------- Log
-                if let Some(j) = &self.job {
-                    ui.group(|ui| {
-                    ui.set_min_width(ui.available_width());
-                        ui.strong("Protokoll");
-                        let g = j.progress.lock().unwrap();
-                        egui::ScrollArea::vertical().id_salt("log").max_height(180.0).stick_to_bottom(true).show(ui, |ui| {
-                            for l in &g.log {
-                                ui.monospace(l);
-                            }
-                        });
-                    });
-                }
-
-                ui.collapsing("Checkliste LFM Reporting-Guideline (ACC)", |ui| {
-                    for t in [
-                        "Nur ein Vorfall pro Report, ein einziges Video.",
-                        "Standings-Übersicht sichtbar oder am Anfang kurz eingeblendet (TAB).",
-                        "HUD mit Gas-/Bremspedal-Anzeige durchgehend sichtbar und lesbar.",
-                        "Beide Fahrersichten mit Far Chase (3 × F1); als Drittpartei beide Beteiligten + eigene Sicht.",
-                        "Bei Absicht/entscheidenden Lenkeingaben zusätzlich Cockpit mit sichtbarem Lenkrad.",
-                        "Max. 3 Minuten, Wiedergabe x1 (Ausnahme Blue Flag: ganze Runde, darf beschleunigt sein).",
-                        "Upload z. B. YouTube „nicht gelistet“/Streamable, ohne Login abrufbar, keine Werbung, mind. 14 Tage verfügbar.",
-                        "Max. 2 Reports pro Rennen, bis 48 h (Patrons 72 h) nach Sessionstart.",
-                    ] {
-                        ui.label(format!("• {t}"));
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                    let acc_text = if acc.connected {
+                        format!(
+                            "ACC · {} · {}",
+                            if acc.track_name.is_empty() { "verbunden" } else { &acc.track_name },
+                            if acc.realtime.replay_playing { "Replay" } else { "Session" }
+                        )
+                    } else {
+                        "ACC nicht verbunden".to_string()
+                    };
+                    let r = theme::status_pill(ui, acc.connected && !acc.readonly, &acc_text);
+                    if !acc.connected {
+                        if let Some(e) = acc.error.clone().or_else(|| (!self.acc_info.is_empty()).then(|| self.acc_info.clone())) {
+                            r.on_hover_text(e);
+                        }
+                    }
+                    let obs_ok = self.obs_status.starts_with('✔');
+                    let obs_text = if self.obs_rx.is_some() {
+                        "OBS wird getestet …".to_string()
+                    } else if obs_ok {
+                        "OBS verbunden".to_string()
+                    } else if self.obs_status.is_empty() {
+                        "OBS nicht getestet".to_string()
+                    } else {
+                        "OBS nicht erreichbar".to_string()
+                    };
+                    let r = theme::status_pill(ui, obs_ok, &obs_text);
+                    if !self.obs_status.is_empty() {
+                        r.on_hover_text(self.obs_status.trim_start_matches("✔ ").to_string());
+                    }
+                    ui.add_space(6.0);
+                    if small_button(ui, "ACC neu verbinden").clicked() {
+                        self.connect_acc();
+                    }
+                    if acc.connected && small_button(ui, "Fahrzeuge/Kameras neu laden").clicked() {
+                        if let Some(a) = &self.acc {
+                            let _ = a.request_entry_list();
+                            let _ = a.request_track_data();
+                        }
+                    }
+                    if small_button(ui, "OBS testen").clicked() {
+                        self.test_obs();
                     }
                 });
             });
-        });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BG))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin { left: 20, right: 20, top: 18, bottom: 24 })
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 14.0;
+                            match self.tab {
+                                Tab::Record => self.record_ui(ui, &acc),
+                                Tab::Settings => self.settings_ui(ui, &acc),
+                                Tab::Guideline => guideline_ui(ui),
+                            }
+                        });
+                });
+            });
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1010,186 +775,636 @@ impl eframe::App for App {
     }
 }
 
+fn guideline_ui(ui: &mut egui::Ui) {
+    theme::section(ui, "", "LFM Reporting-Guideline (ACC)", |ui| {
+        theme::hint(ui, "Die wichtigsten Punkte für einen gültigen Report. Das Tool kümmert sich um Sichten, Standings, Länge und Wiedergabe x1 – Upload und Formular bleiben bei dir.");
+        for t in [
+            "Nur ein Vorfall pro Report, ein einziges Video.",
+            "Standings-Übersicht sichtbar oder am Anfang kurz eingeblendet (TAB).",
+            "HUD mit Gas-/Bremspedal-Anzeige durchgehend sichtbar und lesbar.",
+            "Beide Fahrersichten mit Far Chase (3 × F1); als Drittpartei beide Beteiligten + eigene Sicht.",
+            "Bei Absicht oder entscheidenden Lenkeingaben zusätzlich Cockpit mit sichtbarem Lenkrad.",
+            "Max. 3 Minuten, Wiedergabe x1 (Ausnahme Blue Flag: ganze Runde, darf beschleunigt sein).",
+            "Upload z. B. YouTube „nicht gelistet“ oder Streamable, ohne Login abrufbar, keine Werbung, mind. 14 Tage verfügbar.",
+            "Max. 2 Reports pro Rennen, bis 48 h (Patrons 72 h) nach Sessionstart.",
+        ] {
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new("›").font(FontId::new(17.0, theme::bold())).color(ACCENT));
+                ui.add(egui::Label::new(t).wrap());
+            });
+        }
+    });
+}
+
 impl App {
-    fn settings_ui(&mut self, ui: &mut egui::Ui, acc: &AccState) {
-        ui.heading("Einstellungen");
-        ui.separator();
-        ui.strong("ACC Broadcasting");
-        egui::Grid::new("accs").num_columns(2).show(ui, |ui| {
-            ui.label("Host:");
-            ui.text_edit_singleline(&mut self.cfg.acc_host);
-            ui.end_row();
-            ui.label("Port:");
-            ui.add(egui::DragValue::new(&mut self.cfg.acc_port));
-            ui.end_row();
-            ui.label("connectionPassword:");
-            ui.add(egui::TextEdit::singleline(&mut self.cfg.acc_connection_password).password(true));
-            ui.end_row();
-            ui.label("commandPassword:");
-            ui.add(egui::TextEdit::singleline(&mut self.cfg.acc_command_password).password(true));
-            ui.end_row();
+    fn record_ui(&mut self, ui: &mut egui::Ui, acc: &AccState) {
+        let running = self.job.as_ref().map(|j| j.progress.lock().unwrap().running).unwrap_or(false);
+
+        // -------------------------------------------------------- 1 Fahrerliste
+        theme::section(ui, "1", "Fahrerliste", |ui| {
+            theme::field_label(ui, "LFM-Session-ID oder Link · Split");
+            ui.horizontal_wrapped(|ui| {
+                let w = (ui.available_width() - 260.0).clamp(160.0, 360.0);
+                let r = ui.add(text_field(&mut self.race_id_input).hint_text("z. B. 352579").desired_width(w));
+                ui.add(egui::DragValue::new(&mut self.split).range(1..=15).prefix("Split "));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if outline_button(ui, "Entrylist laden", self.lfm_rx.is_none()).clicked() || enter {
+                    self.load_entrylist();
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Ohne LFM:").color(MUTED));
+                let busy = self.acc_list_pending.is_some();
+                if ui
+                    .add_enabled(acc.connected && !busy, egui::Button::new("Fahrzeugliste aus ACC-Replay laden"))
+                    .on_hover_text("Liest Startnummern und Fahrernamen direkt aus ACC. In gespeicherten Replays liefert ACC keine Liste – dann unten über „Fokus übernehmen“ zuordnen.")
+                    .on_disabled_hover_text("Erst mit ACC verbinden und ein Replay laden")
+                    .clicked()
+                {
+                    self.load_from_acc();
+                }
+            });
+            if !self.lfm_status.is_empty() {
+                theme::hint(ui, self.lfm_status.clone());
+            }
         });
-        ui.horizontal(|ui| {
-            if ui.button("Aus broadcasting.json lesen").clicked() {
-                match acc::read_broadcasting_json() {
-                    Ok(b) => {
-                        if b.port == 0 {
-                            self.acc_info = "broadcasting.json: Port ist 0 – Broadcasting deaktiviert".into();
-                        } else {
-                            self.cfg.acc_port = b.port;
-                            self.cfg.acc_connection_password = b.connection_password;
-                            self.cfg.acc_command_password = b.command_password;
-                            self.cfg.save();
-                            self.connect_acc();
+
+        // -------------------------------------------------------- 2 Fahrer
+        theme::section(ui, "2", "Beteiligte Fahrer", |ui| {
+            let drivers = self.session.as_ref().map(|s| s.drivers.clone()).unwrap_or_default();
+            let focus_idx = acc.realtime.focused_car_index;
+            let can_focus = acc.connected && focus_idx >= 0;
+            let focus_btn_text = format!("◎ Fokus übernehmen · {}", focus_label(acc, focus_idx));
+            let focus_tip = "Übernimmt das Auto, das in ACC gerade im Fokus ist. Bei gespeicherten Replays: in ACC auf das Auto schalten und hier klicken. Ist ein LFM-Fahrer ausgewählt, wird er mit diesem Auto verknüpft.";
+            if drivers.is_empty() {
+                theme::hint(ui, "Fahrer aus der Liste wählen oder – bei gespeicherten Replays – in ACC auf das Auto schalten und „Fokus übernehmen“ klicken.");
+            }
+            {
+                let App { me, reported, involved_other, third_party, session, manual_map, extra, .. } = self;
+                let row = |ui: &mut egui::Ui, label: &str, id: &str, slot: &mut Option<i32>, ex: [Option<i32>; 2],
+                           session: &mut Option<LfmSession>, map: &mut HashMap<i32, u16>, extra: &mut Vec<(i32, Role)>| {
+                    theme::field_label(ui, label);
+                    ui.horizontal_wrapped(|ui| {
+                        let w = (ui.available_width() - 260.0).clamp(200.0, 420.0);
+                        driver_combo(ui, id, slot, &drivers, acc, map, &ex, w);
+                        if ui.add_enabled(can_focus, egui::Button::new(&focus_btn_text)).on_hover_text(focus_tip).clicked() {
+                            take_focus(slot, acc, session, map, extra);
                         }
-                    }
-                    Err(e) => self.acc_info = e,
+                    });
+                };
+                row(ui, "Ich (meldender Fahrer)", "me", me, [*reported, *involved_other], session, manual_map, extra);
+                row(ui, "Gemeldeter Fahrer (Verursacher)", "reported", reported, [*me, *involved_other], session, manual_map, extra);
+                ui.checkbox(third_party, "Ich bin Drittpartei (nicht direkt beteiligt)");
+                if *third_party {
+                    row(ui, "Zweiter direkt Beteiligter", "other", involved_other, [*me, *reported], session, manual_map, extra);
                 }
             }
-            if ui.button("broadcasting.json schreiben").on_hover_text("Schreibt Port und Passwörter von oben in die ACC-Konfiguration (Backup wird angelegt). ACC danach neu starten.").clicked() {
-                let b = acc::BroadcastingJson {
-                    port: self.cfg.acc_port,
-                    connection_password: self.cfg.acc_connection_password.clone(),
-                    command_password: self.cfg.acc_command_password.clone(),
-                };
-                self.acc_info = match acc::write_broadcasting_json(&b) {
-                    Ok(p) => format!("Geschrieben: {} – ACC neu starten", p.display()),
-                    Err(e) => e,
-                };
+            let drivers = self.session.as_ref().map(|s| s.drivers.clone()).unwrap_or_default();
+            if self.third_party {
+                egui::CollapsingHeader::new(RichText::new("Zusätzliche Fahrersichten").color(TEXT))
+                    .id_salt("extras_header")
+                    .show(ui, |ui| {
+                        theme::hint(ui, "Weitere Fahrzeuge, die im Video zu sehen sein sollen (Far Chase).");
+                        if ui
+                            .add_enabled(can_focus, egui::Button::new(format!("+ Fokus-Fahrzeug hinzufügen · {}", focus_label(acc, focus_idx))))
+                            .clicked()
+                        {
+                            let mut slot = None;
+                            let App { session, manual_map, extra, .. } = self;
+                            take_focus(&mut slot, acc, session, manual_map, extra);
+                            if let Some(rn) = slot {
+                                if let Some(e) = self.extra.iter_mut().find(|(r, _)| *r == rn) {
+                                    e.1 = Role::Extra;
+                                }
+                            }
+                        }
+                        let fixed = [self.me, self.reported, self.involved_other];
+                        ui.horizontal_wrapped(|ui| {
+                            for (rn, role) in self.extra.iter_mut() {
+                                if fixed.contains(&Some(*rn)) {
+                                    *role = Role::None;
+                                    continue;
+                                }
+                                let label = drivers.iter().find(|d| d.race_number == *rn).map(|d| d.display()).unwrap_or_default();
+                                let mut on = *role == Role::Extra;
+                                if ui.checkbox(&mut on, label).changed() {
+                                    *role = if on { Role::Extra } else { Role::None };
+                                }
+                            }
+                        });
+                    });
+            } else {
+                for (_, role) in self.extra.iter_mut() {
+                    *role = Role::None;
+                }
+            }
+            ui.add_space(2.0);
+            theme::subhead(ui, "Zusätzliche Sichten");
+            ui.checkbox(&mut self.cockpit_views, "Cockpit mit Lenkrad (bei Absicht oder entscheidenden Lenkeingaben)");
+            ui.checkbox(&mut self.top_view, "Sicht von oben auf den Verursacher (optional)");
+        });
+
+        // -------------------------------------------------------- 3 Zeit
+        theme::section(ui, "3", "Zeitfenster", |ui| {
+            let rt = &acc.realtime;
+            ui.horizontal_wrapped(|ui| {
+                egui::Frame::new()
+                    .fill(theme::BG_DEEP)
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .inner_margin(egui::Margin { left: 16, right: 20, top: 10, bottom: 10 })
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            theme::subhead(ui, if rt.replay_playing { "Replay-Position" } else { "Session-Zeit" });
+                            ui.label(RichText::new(fmt_time(rt.current_time_ms())).font(FontId::new(32.0, theme::bold())).color(TEXT));
+                            ui.label(
+                                RichText::new(format!("Fokus {} · {}", focus_label(acc, rt.focused_car_index), if rt.camera.is_empty() { "–" } else { &rt.camera }))
+                                    .size(12.5)
+                                    .color(MUTED),
+                            );
+                        });
+                    });
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    theme::field_label(ui, "Sekunden davor");
+                    ui.add(egui::DragValue::new(&mut self.cfg.before_s).range(1.0..=120.0).speed(0.5).suffix(" s"));
+                });
+                ui.vertical(|ui| {
+                    theme::field_label(ui, "Sekunden danach");
+                    ui.add(egui::DragValue::new(&mut self.cfg.after_s).range(1.0..=120.0).speed(0.5).suffix(" s"));
+                });
+            });
+            theme::hint(ui, "Replay in ACC zum Vorfall spulen und „Aufnahme starten“ klicken – diese Position ist der Bezugspunkt.");
+        });
+
+        // -------------------------------------------------------- 4 Plan
+        let views = self.planned_views();
+        let clip = self.cfg.before_s + self.cfg.after_s;
+        let total = clip * views.len() as f32 + if views.is_empty() { 0.0 } else { self.cfg.standings_tab_s };
+        let missing: Vec<String> = views
+            .iter()
+            .filter(|(_, rn, _)| resolve_car(acc, &self.manual_map, *rn).is_none())
+            .map(|(_, rn, _)| format!("#{rn}"))
+            .collect();
+        let mut problems = Vec::new();
+        if !acc.connected {
+            problems.push("ACC ist nicht verbunden".to_string());
+        } else if acc.readonly {
+            problems.push("ACC-Verbindung ist nur lesend (commandPassword prüfen)".into());
+        }
+        if self.me.is_none() {
+            problems.push("Eigenes Fahrzeug fehlt".into());
+        }
+        if self.reported.is_none() {
+            problems.push("Gemeldeter Fahrer fehlt".into());
+        }
+        if self.third_party && self.involved_other.is_none() {
+            problems.push("Als Drittpartei beide direkt Beteiligten auswählen".into());
+        }
+        if acc.connected && !missing.is_empty() {
+            problems.push(format!("Im ACC-Replay nicht zugeordnet: {} – mit „Fokus übernehmen“ zuordnen", missing.join(", ")));
+        }
+
+        theme::section(ui, "4", "Aufnahme", |ui| {
+            if views.is_empty() {
+                theme::hint(ui, "Sobald die Fahrer gewählt sind, erscheint hier die Reihenfolge der Sichten.");
+            } else {
+                if self.cfg.standings_tab_s > 0.0 {
+                    plan_row(ui, "0", "Standings (TAB)", "Übersicht", self.cfg.standings_tab_s, true);
+                }
+                for (i, (label, rn, cam)) in views.iter().enumerate() {
+                    let ok = !acc.connected || resolve_car(acc, &self.manual_map, *rn).is_some();
+                    let cam_short = cam.rsplit('/').next().unwrap_or(cam);
+                    let short = label.rsplit_once(" – ").map(|(a, _)| a).unwrap_or(label);
+                    plan_row(ui, &(i + 1).to_string(), short, cam_short, clip, ok);
+                }
+            }
+            ui.add_space(2.0);
+            let len_color = if total > MAX_VIDEO_S { WARN } else { ACCENT };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("VIDEOLÄNGE").font(FontId::new(13.0, theme::bold())).color(MUTED));
+                ui.label(RichText::new(format!("ca. {:.0} s", total)).font(FontId::new(17.0, theme::bold())).color(len_color));
+                ui.label(RichText::new("· max. 3 min laut Guideline").size(13.0).color(MUTED));
+            });
+            if total > MAX_VIDEO_S {
+                theme::note(ui, WARN, "Zeitfenster verkürzen oder optionale Sichten abwählen – nur Blue-Flag-Fälle dürfen länger sein.");
+            }
+            for p in &problems {
+                theme::note(ui, DANGER, format!("✖ {p}"));
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if running {
+                    if theme::danger_button(ui, "Abbrechen").clicked() {
+                        if let Some(j) = &self.job {
+                            j.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                    if let Some(j) = &self.job {
+                        let g = j.progress.lock().unwrap();
+                        ui.spinner();
+                        ui.label(RichText::new(format!("Sicht {}/{} · {}", g.step, g.steps, g.current)).color(TEXT));
+                    }
+                } else {
+                    let can = problems.is_empty() && !views.is_empty();
+                    if theme::primary_button(ui, "Aufnahme starten", can).clicked() {
+                        self.start_job(acc);
+                    }
+                }
+            });
+        });
+
+        // -------------------------------------------------------- Protokoll
+        if let Some(j) = &self.job {
+            let g = j.progress.lock().unwrap();
+            theme::section(ui, "", "Protokoll", |ui| {
+                egui::Frame::new()
+                    .fill(theme::BG_DEEP)
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::ScrollArea::vertical().id_salt("log").max_height(220.0).stick_to_bottom(true).show(ui, |ui| {
+                            for l in &g.log {
+                                let color = if l.contains('✖') || l.contains("Abgebrochen") {
+                                    DANGER
+                                } else if l.contains('⚠') {
+                                    WARN
+                                } else if l.contains('✔') || l.starts_with("  REC") {
+                                    ACCENT
+                                } else {
+                                    theme::MUTED
+                                };
+                                ui.add(egui::Label::new(RichText::new(l).monospace().color(color)).wrap());
+                            }
+                        });
+                    });
+            });
+        }
+    }
+}
+
+/// Eine Zeile im Aufnahmeplan: Nummer, Beschreibung, Kamera, Dauer.
+fn plan_row(ui: &mut egui::Ui, num: &str, label: &str, cam: &str, secs: f32, ok: bool) {
+    egui::Frame::new()
+        .fill(theme::FIELD)
+        .corner_radius(egui::CornerRadius::same(4))
+        .inner_margin(egui::Margin { left: 10, right: 12, top: 6, bottom: 6 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, egui::CornerRadius::same(3), if ok { ACCENT } else { DANGER });
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, num, FontId::new(14.0, theme::bold()), theme::BG);
+                let w = (ui.available_width() - 170.0).max(80.0);
+                ui.allocate_ui_with_layout(egui::vec2(w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_width(w);
+                    ui.add(egui::Label::new(RichText::new(label).color(if ok { TEXT } else { DANGER })).truncate());
+                });
+                ui.label(RichText::new(cam).size(13.0).color(ACCENT));
+                ui.label(RichText::new(format!("{secs:.0} s")).color(MUTED));
+            });
+        });
+}
+
+impl App {
+    fn settings_ui(&mut self, ui: &mut egui::Ui, acc: &AccState) {
+        // -------------------------------------------------------- ACC
+        theme::section(ui, "", "ACC Broadcasting", |ui| {
+            theme::hint(ui, "Verbindung zur Broadcasting-Schnittstelle von ACC (Dokumente\\Assetto Corsa Competizione\\Config\\broadcasting.json).");
+            egui::Grid::new("accs").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                theme::field_label(ui, "Host");
+                ui.add(text_field(&mut self.cfg.acc_host));
+                ui.end_row();
+                theme::field_label(ui, "Port");
+                ui.add(egui::DragValue::new(&mut self.cfg.acc_port));
+                ui.end_row();
+                theme::field_label(ui, "connectionPassword");
+                ui.add(text_field(&mut self.cfg.acc_connection_password).password(true));
+                ui.end_row();
+                theme::field_label(ui, "commandPassword");
+                ui.add(text_field(&mut self.cfg.acc_command_password).password(true));
+                ui.end_row();
+            });
+            ui.horizontal_wrapped(|ui| {
+                if outline_button(ui, "Verbinden", true).clicked() {
+                    self.cfg.save();
+                    self.connect_acc();
+                }
+                if ui.button("Aus broadcasting.json lesen").clicked() {
+                    match acc::read_broadcasting_json() {
+                        Ok(b) => {
+                            if b.port == 0 {
+                                self.acc_info = "broadcasting.json: Port ist 0 – Broadcasting deaktiviert".into();
+                            } else {
+                                self.cfg.acc_port = b.port;
+                                self.cfg.acc_connection_password = b.connection_password;
+                                self.cfg.acc_command_password = b.command_password;
+                                self.cfg.save();
+                                self.connect_acc();
+                            }
+                        }
+                        Err(e) => self.acc_info = e,
+                    }
+                }
+                if ui
+                    .button("broadcasting.json schreiben")
+                    .on_hover_text("Schreibt Port und Passwörter von oben in die ACC-Konfiguration (Backup wird angelegt). ACC danach neu starten.")
+                    .clicked()
+                {
+                    let b = acc::BroadcastingJson {
+                        port: self.cfg.acc_port,
+                        connection_password: self.cfg.acc_connection_password.clone(),
+                        command_password: self.cfg.acc_command_password.clone(),
+                    };
+                    self.acc_info = match acc::write_broadcasting_json(&b) {
+                        Ok(p) => format!("Geschrieben: {} – ACC neu starten", p.display()),
+                        Err(e) => e,
+                    };
+                }
+            });
+            let status = acc.error.clone().unwrap_or_else(|| self.acc_info.clone());
+            if !status.is_empty() {
+                theme::hint(ui, status);
             }
         });
-        if ui.button("Verbinden").clicked() {
-            self.cfg.save();
-            self.connect_acc();
-        }
-        if !self.acc_info.is_empty() {
-            ui.label(RichText::new(&self.acc_info).weak());
-        }
-        ui.collapsing("Diagnose", |ui| {
-            let c = &acc.packet_counts;
-            ui.monospace(format!(
-                "Registrierung {} · Realtime {} · Car-Updates {}\nEntry-List {} · Fahrzeugdaten {} · Track {}\nEntry-List angefordert: {}× · Fahrzeuge: {}/{} bekannt",
-                c[1], c[2], c[3], c[4], c[6], c[5], acc.entry_list_requests, acc.known_cars(), acc.cars.len()
-            ));
-            if let Some(e) = &acc.last_parse_error {
-                ui.label(RichText::new(format!("Letzter Paketfehler: {e}")).color(Color32::from_rgb(220, 120, 90)));
-            }
+
+        // -------------------------------------------------------- OBS
+        theme::section(ui, "", "OBS WebSocket", |ui| {
+            theme::hint(ui, "OBS 28 oder neuer: Werkzeuge → WebSocket-Server-Einstellungen → aktivieren.");
+            egui::Grid::new("obss").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                theme::field_label(ui, "Host");
+                ui.add(text_field(&mut self.cfg.obs_host));
+                ui.end_row();
+                theme::field_label(ui, "Port");
+                ui.add(egui::DragValue::new(&mut self.cfg.obs_port));
+                ui.end_row();
+                theme::field_label(ui, "Passwort");
+                ui.add(text_field(&mut self.cfg.obs_password).password(true));
+                ui.end_row();
+            });
+            ui.horizontal_wrapped(|ui| {
+                if outline_button(ui, "Verbindung testen", self.obs_rx.is_none()).clicked() {
+                    self.cfg.save();
+                    self.test_obs();
+                }
+                if !self.obs_status.is_empty() {
+                    let ok = self.obs_status.starts_with('✔');
+                    theme::note(ui, if ok { ACCENT } else { DANGER }, self.obs_status.clone());
+                }
+            });
         });
 
-        ui.separator();
-        ui.strong("OBS WebSocket (v5)");
-        egui::Grid::new("obss").num_columns(2).show(ui, |ui| {
-            ui.label("Host:");
-            ui.text_edit_singleline(&mut self.cfg.obs_host);
-            ui.end_row();
-            ui.label("Port:");
-            ui.add(egui::DragValue::new(&mut self.cfg.obs_port));
-            ui.end_row();
-            ui.label("Passwort:");
-            ui.add(egui::TextEdit::singleline(&mut self.cfg.obs_password).password(true));
-            ui.end_row();
+        // -------------------------------------------------------- Fahrer & Kameras
+        theme::section(ui, "", "Fahrer & Kameras", |ui| {
+            theme::field_label(ui, "Meine Steam-ID (wählt dein Auto nach dem Laden der LFM-Entrylist automatisch aus)");
+            ui.add(text_field(&mut self.cfg.my_steam_id).hint_text("7656119…").desired_width(260.0));
+            ui.add_space(4.0);
+            theme::hint(ui, "Kameras werden aus ACC gelesen, sobald die Verbindung steht.");
+            theme::field_label(ui, "Pflichtsicht (Far Chase)");
+            camera_combo(ui, "cam_chase", &mut self.cfg.cam_chase, acc);
+            theme::field_label(ui, "Cockpit (Lenkrad sichtbar)");
+            camera_combo(ui, "cam_cockpit", &mut self.cfg.cam_cockpit, acc);
+            theme::field_label(ui, "Von oben (optional)");
+            camera_combo(ui, "cam_top", &mut self.cfg.cam_top, acc);
         });
 
-        ui.separator();
-        ui.strong("Eigener Fahrer");
-        ui.horizontal(|ui| {
-            ui.label("Steam-ID:");
-            ui.text_edit_singleline(&mut self.cfg.my_steam_id)
-                .on_hover_text("Damit wird dein Fahrzeug nach dem Laden der Entrylist automatisch ausgewählt.");
-        });
-
-        ui.separator();
-        ui.strong("Kameras");
-        ui.label(RichText::new("Werden aus ACC gelesen, sobald verbunden.").weak());
-        ui.label("Pflichtsicht (Far Chase):");
-        ui.horizontal(|ui| camera_combo(ui, "cam_chase", &mut self.cfg.cam_chase, acc));
-        ui.label("Cockpit (Lenkrad sichtbar):");
-        ui.horizontal(|ui| camera_combo(ui, "cam_cockpit", &mut self.cfg.cam_cockpit, acc));
-        ui.label("Von oben (optional):");
-        ui.horizontal(|ui| camera_combo(ui, "cam_top", &mut self.cfg.cam_top, acc));
-
-        ui.separator();
-        self.replay_control_ui(ui, acc);
-
-        ui.separator();
-        ui.strong("Ablauf");
-        ui.horizontal(|ui| {
-            ui.label("Vorlauf vor jeder Sicht:");
-            ui.add(egui::DragValue::new(&mut self.cfg.preroll_s).range(1.0..=10.0).speed(0.1).suffix(" s"));
-        });
-        ui.checkbox(&mut self.cfg.pause_between_views, "Aufnahme zwischen den Sichten pausieren (saubere Schnitte)");
-        ui.horizontal(|ui| {
-            ui.label("Standings (TAB) zu Beginn:");
-            ui.add(egui::DragValue::new(&mut self.cfg.standings_tab_s).range(0.0..=10.0).speed(0.1).suffix(" s"));
-        });
-        ui.label(RichText::new("Werden vor der ersten Sicht als eigener Abschnitt gezeigt. 0 = aus").weak());
-        ui.horizontal(|ui| {
-            ui.label("Klick ins freie Bild (blendet die Leiste aus) bei Höhe:");
-            ui.add(egui::Slider::new(&mut self.cfg.free_click_y, 0.1..=0.8).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
-        })
-        .response
-        .on_hover_text("Anteil der Fensterhöhe von oben, horizontal immer Bildmitte. Die Stelle sollte frei von HUD-Elementen sein.");
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut self.cfg.standings_toggle, false, "TAB halten");
-            ui.radio_value(&mut self.cfg.standings_toggle, true, "TAB an/aus (einmal drücken)");
+        // -------------------------------------------------------- Ablauf
+        theme::section(ui, "", "Ablauf & Standings", |ui| {
+            egui::Grid::new("ablauf").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                theme::field_label(ui, "Vorlauf vor jeder Sicht");
+                ui.add(egui::DragValue::new(&mut self.cfg.preroll_s).range(1.0..=10.0).speed(0.1).suffix(" s"));
+                ui.end_row();
+                theme::field_label(ui, "Standings (TAB) vor der ersten Sicht");
+                ui.add(egui::DragValue::new(&mut self.cfg.standings_tab_s).range(0.0..=10.0).speed(0.1).suffix(" s"));
+                ui.end_row();
+                theme::field_label(ui, "Klick ins Bild (blendet Leiste aus)");
+                ui.add(egui::Slider::new(&mut self.cfg.free_click_y, 0.1..=0.8).custom_formatter(|v, _| format!("{:.0} % Höhe", v * 100.0)))
+                    .on_hover_text("Anteil der Fensterhöhe von oben, horizontal immer Bildmitte. Die Stelle sollte frei von HUD-Elementen sein.");
+                ui.end_row();
+                theme::field_label(ui, "HUD-Seite setzen");
+                egui::ComboBox::from_id_salt("hud")
+                    .selected_text(if self.cfg.hud_page.is_empty() { "nicht ändern".to_string() } else { self.cfg.hud_page.clone() })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.cfg.hud_page, String::new(), "nicht ändern");
+                        for p in &acc.hud_pages {
+                            ui.selectable_value(&mut self.cfg.hud_page, p.clone(), p);
+                        }
+                    });
+                ui.end_row();
+            });
+            theme::hint(ui, "Standings werden als eigener Abschnitt vor der ersten Sicht gezeigt. 0 = aus.");
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut self.cfg.standings_toggle, false, "TAB halten");
+                ui.radio_value(&mut self.cfg.standings_toggle, true, "TAB an/aus (einmal drücken)");
+            });
+            ui.checkbox(&mut self.cfg.pause_between_views, "Aufnahme zwischen den Sichten pausieren (saubere Schnitte)");
+            ui.checkbox(&mut self.cfg.focus_acc, "ACC-Fenster vor dem Start in den Vordergrund holen");
             let toggle = self.cfg.standings_toggle;
             let secs = self.cfg.standings_tab_s.max(1.0);
-            if ui.button("Test").on_hover_text("Holt ACC nach vorn und blendet die Standings ein und wieder aus").clicked() {
-                self.run_replay_test("Standings (TAB)", move |_| {
-                    if toggle {
-                        keys::tap(keys::SCAN_TAB);
-                        std::thread::sleep(Duration::from_secs_f32(secs));
-                        keys::tap(keys::SCAN_TAB);
-                    } else {
-                        keys::key_down(keys::SCAN_TAB);
-                        std::thread::sleep(Duration::from_secs_f32(secs));
-                        keys::key_up(keys::SCAN_TAB);
-                    }
-                    "TAB gesendet – waren die Standings zu sehen?".into()
-                });
-            }
             let gap = self.cfg.bar_gap_ms;
             let click_y = self.cfg.free_click_y;
-            if ui.button("Test wie bei Aufnahme").on_hover_text("Wie bei der Aufnahme: Pause/Play in der Leiste (2× Enter), Klick ins Bild, kurz warten, erneut Klick, dann TAB").clicked() {
-                self.run_replay_test("Standings nach Leiste", move |_| {
-                    // wie bei der Aufnahme: Leiste bedienen (Pause/Play zweimal → läuft danach weiter)
-                    recorder::bar::goto(recorder::bar::PAUSE, gap);
-                    recorder::bar::enter(gap);
-                    std::thread::sleep(Duration::from_millis(400));
-                    recorder::bar::enter(gap);
-                    keys::click_free_area(click_y);
-                    std::thread::sleep(Duration::from_millis(1500));
-                    keys::click_free_area(click_y);
-                    std::thread::sleep(Duration::from_millis(400));
-                    if toggle {
-                        keys::tap(keys::SCAN_TAB);
-                        std::thread::sleep(Duration::from_secs_f32(secs));
-                        keys::tap(keys::SCAN_TAB);
-                    } else {
-                        keys::key_down(keys::SCAN_TAB);
-                        std::thread::sleep(Duration::from_secs_f32(secs));
-                        keys::key_up(keys::SCAN_TAB);
-                    }
-                    "Leiste + TAB gesendet – waren die Standings zu sehen?".into()
-                });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Standings testen:").color(MUTED));
+                if ui.button("TAB").on_hover_text("Holt ACC nach vorn und blendet die Standings ein und wieder aus").clicked() {
+                    self.run_replay_test("Standings (TAB)", move |_| {
+                        send_tab(toggle, secs);
+                        "TAB gesendet – waren die Standings zu sehen?".into()
+                    });
+                }
+                if ui
+                    .button("Wie bei Aufnahme")
+                    .on_hover_text("Pause/Play in der Leiste (2× Enter), Klick ins Bild, kurz warten, erneut Klick, dann TAB")
+                    .clicked()
+                {
+                    self.run_replay_test("Standings nach Leiste", move |_| {
+                        recorder::bar::goto(recorder::bar::PAUSE, gap);
+                        recorder::bar::enter(gap);
+                        std::thread::sleep(Duration::from_millis(400));
+                        recorder::bar::enter(gap);
+                        keys::click_free_area(click_y);
+                        std::thread::sleep(Duration::from_millis(1500));
+                        keys::click_free_area(click_y);
+                        std::thread::sleep(Duration::from_millis(400));
+                        send_tab(toggle, secs);
+                        "Leiste + TAB gesendet – waren die Standings zu sehen?".into()
+                    });
+                }
+            });
+            self.test_result_ui(ui);
+        });
+
+        // -------------------------------------------------------- Replay-Steuerung
+        self.replay_control_ui(ui, acc);
+
+        // -------------------------------------------------------- Diagnose
+        theme::section(ui, "", "Diagnose", |ui| {
+            let c = &acc.packet_counts;
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "Registrierung {} · Realtime {} · Car-Updates {}\nEntry-List {} · Fahrzeugdaten {} · Track {}\nEntry-List angefordert: {}× · Fahrzeuge: {}/{} bekannt",
+                        c[1], c[2], c[3], c[4], c[6], c[5], acc.entry_list_requests, acc.known_cars(), acc.cars.len()
+                    ))
+                    .monospace()
+                    .color(MUTED),
+                )
+                .wrap(),
+            );
+            if let Some(e) = &acc.last_parse_error {
+                theme::note(ui, DANGER, format!("Letzter Paketfehler: {e}"));
             }
         });
-        ui.checkbox(&mut self.cfg.focus_acc, "ACC-Fenster vor dem Start in den Vordergrund holen");
-        ui.horizontal(|ui| {
-            ui.label("HUD-Seite setzen:");
-            egui::ComboBox::from_id_salt("hud")
-                .selected_text(if self.cfg.hud_page.is_empty() { "nicht ändern".to_string() } else { self.cfg.hud_page.clone() })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.cfg.hud_page, String::new(), "nicht ändern");
-                    for p in &acc.hud_pages {
-                        ui.selectable_value(&mut self.cfg.hud_page, p.clone(), p);
+
+        ui.horizontal_wrapped(|ui| {
+            if theme::primary_button(ui, "Einstellungen speichern", true).clicked() {
+                self.cfg.save();
+            }
+            theme::hint(ui, "Wird auch beim Schließen automatisch gespeichert.");
+        });
+    }
+
+    fn test_result_ui(&self, ui: &mut egui::Ui) {
+        let r = self.test_result.lock().unwrap().clone();
+        if !r.is_empty() {
+            egui::Frame::new()
+                .fill(theme::BG_DEEP)
+                .corner_radius(egui::CornerRadius::same(4))
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(r).monospace().color(TEXT)).wrap());
+                });
+        }
+    }
+
+    fn replay_control_ui(&mut self, ui: &mut egui::Ui, acc: &AccState) {
+        theme::section(ui, "", "Replay-Steuerung", |ui| {
+            theme::hint(ui, "Gespeicherte Replays nehmen keine direkten ACC-Befehle an. Dann bedient das Tool die Replay-Leiste über die Tastatur. Bei jedem Test wird ACC kurz in den Vordergrund geholt.");
+            egui::Grid::new("replay").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                theme::field_label(ui, "Modus");
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("replay_mode")
+                        .selected_text(match self.cfg.replay_mode.as_str() {
+                            "keys" => "Nur Tastatur",
+                            "api" => "Nur direkte ACC-Befehle",
+                            _ => "Automatisch",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.cfg.replay_mode, "auto".to_string(), "Automatisch")
+                                .on_hover_text("Gespeichertes Replay (keine Fahrzeugliste von ACC) → Tastatur, sonst direkte Befehle");
+                            ui.selectable_value(&mut self.cfg.replay_mode, "keys".to_string(), "Nur Tastatur");
+                            ui.selectable_value(&mut self.cfg.replay_mode, "api".to_string(), "Nur direkte ACC-Befehle");
+                        });
+                    if self.cfg.replay_mode == "auto" && acc.connected {
+                        let detected = acc.realtime.replay_playing && acc.known_cars() == 0;
+                        ui.label(RichText::new(if detected { "→ gespeichertes Replay: Tastatur" } else { "→ Session: direkte Befehle" }).size(13.0).color(MUTED));
                     }
                 });
+                ui.end_row();
+                theme::field_label(ui, "Play/Pause-Taste");
+                ui.horizontal_wrapped(|ui| {
+                    let txt = if self.capturing_key { "Taste drücken … (Esc = Abbruch)".to_string() } else { self.cfg.key_play_pause.label() };
+                    if ui.button(txt).on_hover_text("Optional. Klicken und die Taste drücken, die in ACC Play/Pause ist. Leer = Pause über die Leiste.").clicked() {
+                        self.capturing_key = true;
+                    }
+                    if ui.add_enabled(!self.cfg.key_play_pause.is_empty(), egui::Button::new("Test")).clicked() {
+                        let k = self.cfg.key_play_pause.clone();
+                        self.run_replay_test("Play/Pause", move |_| {
+                            k.tap(60);
+                            "Taste gesendet".into()
+                        });
+                    }
+                });
+                ui.end_row();
+                theme::field_label(ui, "Pause zwischen Tastendrücken");
+                ui.add(egui::DragValue::new(&mut self.cfg.bar_gap_ms).range(30..=500).suffix(" ms"));
+                ui.end_row();
+            });
+            ui.checkbox(&mut self.cfg.use_replay_bar, "Replay-Leiste nutzen (Pfeile + Enter für −5 s und Play, Shift + Pfeile für den Autowechsel)");
+
+            theme::subhead(ui, "Leiste testen");
+            let gap = self.cfg.bar_gap_ms;
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("−5 Seconds").clicked() {
+                    self.run_replay_test("Leiste −5 s", move |_| {
+                        recorder::bar::goto(recorder::bar::MINUS5, gap);
+                        recorder::bar::enter(gap);
+                        "Pfeile + Enter gesendet".into()
+                    });
+                }
+                if ui.button("Pause/Play").clicked() {
+                    self.run_replay_test("Leiste Pause", move |_| {
+                        recorder::bar::goto(recorder::bar::PAUSE, gap);
+                        recorder::bar::enter(gap);
+                        "Pfeile + Enter gesendet".into()
+                    });
+                }
+                if ui.button("Nächstes Auto (Shift+Rechts)").clicked() {
+                    self.run_replay_test("Nächstes Auto", move |_| {
+                        recorder::bar::next_car(gap);
+                        "Shift+Pfeil rechts gesendet".into()
+                    });
+                }
+                if ui.button("Eigenes Auto (Shift+Hoch)").clicked() {
+                    self.run_replay_test("Eigenes Auto", move |_| {
+                        recorder::bar::own_car(gap);
+                        "Shift+Pfeil hoch gesendet".into()
+                    });
+                }
+            });
+
+            theme::subhead(ui, "Direkte ACC-Befehle testen");
+            if self.test_focus_idx < 0 {
+                self.test_focus_idx = acc.realtime.focused_car_index.max(0);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Fokus auf Index").color(MUTED));
+                ui.add(egui::DragValue::new(&mut self.test_focus_idx).range(0..=2000));
+                if ui.add_enabled(acc.connected, egui::Button::new("Test")).on_hover_text("Probiert den Index so und ±1000").clicked() {
+                    let idx = self.test_focus_idx as u16;
+                    self.run_replay_test("Fokus", move |a| {
+                        let c = std::sync::atomic::AtomicBool::new(false);
+                        match recorder::focus_car(a, idx, None, &c) {
+                            Ok(Some(v)) => format!("✔ ACC hat gewechselt (akzeptiert Index {v})"),
+                            Ok(None) => "✖ kein Wechsel".into(),
+                            Err(e) => e,
+                        }
+                    });
+                }
+                ui.add_space(12.0);
+                if ui
+                    .add_enabled(acc.connected, egui::Button::new("Replay-Sprung 15 s zurück"))
+                    .on_hover_text("Probiert Replay-Zeit und Session-Zeit als Basis")
+                    .clicked()
+                {
+                    self.run_replay_test("Replay-Sprung", move |a| {
+                        let c = std::sync::atomic::AtomicBool::new(false);
+                        let rt = a.snapshot().realtime;
+                        let target = rt.current_time_ms() - 15000.0;
+                        let cam = (rt.camera_set.clone(), rt.camera.clone());
+                        match recorder::seek_replay(a, target, 20000.0, rt.focused_car_index.max(0), (&cam.0, &cam.1), None, &c) {
+                            Ok(Some(b)) => format!("✔ Sprung funktioniert ({b:?}-Zeit)"),
+                            Ok(None) => "✖ kein Sprung".into(),
+                            Err(e) => e,
+                        }
+                    });
+                }
+            });
+            self.test_result_ui(ui);
         });
-        ui.add_space(8.0);
-        if ui.button("Einstellungen speichern").clicked() {
-            self.cfg.save();
-        }
+    }
+}
+
+fn send_tab(toggle: bool, secs: f32) {
+    if toggle {
+        keys::tap(keys::SCAN_TAB);
+        std::thread::sleep(Duration::from_secs_f32(secs));
+        keys::tap(keys::SCAN_TAB);
+    } else {
+        keys::key_down(keys::SCAN_TAB);
+        std::thread::sleep(Duration::from_secs_f32(secs));
+        keys::key_up(keys::SCAN_TAB);
     }
 }
 
