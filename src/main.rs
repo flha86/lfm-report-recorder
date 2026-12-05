@@ -61,6 +61,7 @@ enum Tab {
     Record,
     Settings,
     Guideline,
+    Changelog,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -207,6 +208,7 @@ impl App {
             app.tab = match t.as_str() {
                 "settings" => Tab::Settings,
                 "guideline" => Tab::Guideline,
+                "changelog" => Tab::Changelog,
                 _ => Tab::Record,
             };
         }
@@ -898,6 +900,7 @@ impl eframe::App for App {
                     tab_button(ui, &mut self.tab, Tab::Record, "AUFNAHME");
                     tab_button(ui, &mut self.tab, Tab::Settings, "EINSTELLUNGEN");
                     tab_button(ui, &mut self.tab, Tab::Guideline, "GUIDELINE");
+                    tab_button(ui, &mut self.tab, Tab::Changelog, "CHANGELOG");
                 });
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
@@ -961,6 +964,7 @@ impl eframe::App for App {
                                 Tab::Record => self.record_ui(ui, &acc),
                                 Tab::Settings => self.settings_ui(ui, &acc),
                                 Tab::Guideline => guideline_ui(ui),
+                                Tab::Changelog => changelog_ui(ui),
                             }
                         });
                 });
@@ -1026,6 +1030,40 @@ impl App {
                 }
             },
         );
+    }
+}
+
+const CHANGELOG: &str = include_str!("../CHANGELOG.md");
+
+/// Zeigt CHANGELOG.md an: „## Version“ wird zur Karte, „- “ zu Aufzählungspunkten.
+fn changelog_ui(ui: &mut egui::Ui) {
+    let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+    let mut intro = Vec::new();
+    for line in CHANGELOG.lines() {
+        let l = line.trim();
+        if let Some(h) = l.strip_prefix("## ") {
+            sections.push((h.to_string(), Vec::new()));
+        } else if let Some(item) = l.strip_prefix("- ") {
+            if let Some(s) = sections.last_mut() {
+                s.1.push(item.to_string());
+            }
+        } else if !l.is_empty() && !l.starts_with('#') && sections.is_empty() {
+            intro.push(l.to_string());
+        }
+    }
+    if !intro.is_empty() {
+        theme::hint(ui, intro.join(" "));
+    }
+    for (i, (head, items)) in sections.iter().enumerate() {
+        let title = if i == 0 { format!("{head}  ·  aktuell") } else { head.clone() };
+        theme::section(ui, "", &title, |ui| {
+            for t in items {
+                ui.horizontal_top(|ui| {
+                    ui.label(RichText::new("›").font(FontId::new(17.0, theme::bold())).color(ACCENT));
+                    ui.add(egui::Label::new(t.as_str()).wrap());
+                });
+            }
+        });
     }
 }
 
