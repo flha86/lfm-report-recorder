@@ -324,6 +324,7 @@ mod sim {
             let mut replay_base = 500_000f32; // Benutzer steht bei 500 s
             let mut replay_t0 = Instant::now();
             let mut buf = [0u8; 2048];
+            let mut entry_requests = 0;
             loop {
                 if let Ok((n, from)) = sock.recv_from(&mut buf) {
                     peer = Some(from);
@@ -334,6 +335,13 @@ mod sim {
                             p.push(1);
                             p.push(1);
                             s(&mut p, "");
+                            sock.send_to(&p, from).unwrap();
+                        }
+                        10 if { entry_requests += 1; entry_requests == 1 } => {
+                            // Wie im Replay beobachtet: erste Entry-List ist leer
+                            let mut p = vec![4u8];
+                            p.extend_from_slice(&1i32.to_le_bytes());
+                            p.extend_from_slice(&0u16.to_le_bytes());
                             sock.send_to(&p, from).unwrap();
                         }
                         10 => {
@@ -378,6 +386,15 @@ mod sim {
                     p.extend_from_slice(&t.to_le_bytes());
                     p.extend_from_slice(&1000f32.to_le_bytes());
                     let _ = sock.send_to(&p, to);
+                    // Car-Updates für beide Fahrzeuge (nur Kopf: Index, Fahrerindex, Fahrerzahl)
+                    for idx in [0u16, 1] {
+                        let mut p = vec![3u8];
+                        p.extend_from_slice(&idx.to_le_bytes());
+                        p.extend_from_slice(&0u16.to_le_bytes());
+                        p.push(0);
+                        p.extend_from_slice(&[0u8; 60]);
+                        let _ = sock.send_to(&p, to);
+                    }
                 }
             }
         });

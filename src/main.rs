@@ -53,6 +53,7 @@ struct App {
     lfm_rx: Option<Receiver<Result<LfmSession, String>>>,
     /// Fahrzeugliste aus ACC angefordert – wird nach kurzer Wartezeit übernommen
     acc_list_pending: Option<Instant>,
+    acc_list_last_request: Instant,
 
     me: Option<i32>,
     reported: Option<i32>,
@@ -83,6 +84,7 @@ impl App {
             lfm_status: String::new(),
             lfm_rx: None,
             acc_list_pending: None,
+            acc_list_last_request: Instant::now(),
             me: None,
             reported: None,
             third_party: false,
@@ -227,10 +229,21 @@ impl App {
             }
         }
         if let Some(t) = self.acc_list_pending {
-            // Kurz warten, bis ACC alle Fahrzeugdaten (ENTRY_LIST_CAR) geschickt hat
-            if t.elapsed() > Duration::from_millis(800) {
+            // Warten, bis ACC Fahrzeugdaten geschickt hat (max. 6 s). Danach noch kurz,
+            // damit auch die restlichen Fahrzeuge der Liste ankommen.
+            let st = self.acc_state();
+            let known = st.known_cars();
+            let ready = known > 0 && known == st.cars.len() && t.elapsed() > Duration::from_millis(800);
+            if !ready && t.elapsed() < Duration::from_secs(6) {
+                // alle 1,5 s erneut nachfragen
+                if self.acc_list_last_request.elapsed() > Duration::from_millis(1500) {
+                    if let Some(a) = &self.acc {
+                        let _ = a.request_entry_list();
+                    }
+                    self.acc_list_last_request = Instant::now();
+                }
+            } else {
                 self.acc_list_pending = None;
-                let st = self.acc_state();
                 match session_from_acc(&st) {
                     Some(s) => {
                         self.lfm_status = format!(
@@ -241,7 +254,13 @@ impl App {
                         self.apply_session(s, None);
                     }
                     None => {
-                        self.lfm_status = "ACC hat keine Fahrzeuge gemeldet – ist ein Replay bzw. eine Session geladen?".into();
+                        self.lfm_status = format!(
+                            "ACC hat keine Fahrzeuge gemeldet (Entry-List-Pakete: {}, Fahrzeugdaten: {}, Car-Updates: {}{}). Replay einmal kurz abspielen und erneut versuchen.",
+                            st.packet_counts[4],
+                            st.packet_counts[6],
+                            st.packet_counts[3],
+                            st.last_parse_error.as_ref().map(|e| format!(", Fehler: {e}")).unwrap_or_default()
+                        );
                     }
                 }
             }
@@ -278,6 +297,7 @@ impl App {
         let _ = a.request_entry_list();
         let _ = a.request_track_data();
         self.acc_list_pending = Some(Instant::now());
+        self.acc_list_last_request = Instant::now();
         self.lfm_status = "Lese Fahrzeugliste aus ACC …".into();
     }
 
@@ -448,7 +468,7 @@ impl eframe::App for App {
                     format!(
                         "ACC verbunden · {} · {} Fahrzeuge · {}",
                         if acc.track_name.is_empty() { "–" } else { &acc.track_name },
-                        acc.cars.len(),
+                        acc.known_cars(),
                         if acc.realtime.replay_playing { "Replay läuft" } else { "kein Replay aktiv" }
                     )
                 } else {
@@ -771,6 +791,16 @@ impl App {
         if !self.acc_info.is_empty() {
             ui.label(RichText::new(&self.acc_info).weak());
         }
+        ui.collapsing("Diagnose", |ui| {
+            let c = &acc.packet_counts;
+            ui.monospace(format!(
+                "Registrierung {} · Realtime {} · Car-Updates {}\nEntry-List {} · Fahrzeugdaten {} · Track {}\nEntry-List angefordert: {}× · Fahrzeuge: {}/{} bekannt",
+                c[1], c[2], c[3], c[4], c[6], c[5], acc.entry_list_requests, acc.known_cars(), acc.cars.len()
+            ));
+            if let Some(e) = &acc.last_parse_error {
+                ui.label(RichText::new(format!("Letzter Paketfehler: {e}")).color(Color32::from_rgb(220, 120, 90)));
+            }
+        });
 
         ui.separator();
         ui.strong("OBS WebSocket (v5)");

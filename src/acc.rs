@@ -26,6 +26,7 @@ const INSTANT_REPLAY_REQUEST: u8 = 51;
 // Eingehende Nachrichten
 const IN_REGISTRATION_RESULT: u8 = 1;
 const IN_REALTIME_UPDATE: u8 = 2;
+const IN_REALTIME_CAR_UPDATE: u8 = 3;
 const IN_ENTRY_LIST: u8 = 4;
 const IN_TRACK_DATA: u8 = 5;
 const IN_ENTRY_LIST_CAR: u8 = 6;
@@ -77,6 +78,22 @@ pub struct AccState {
     pub cars: BTreeMap<u16, AccCar>,
     pub realtime: Realtime,
     pub last_packet: Option<Instant>,
+    /// Empfangene Pakete je Nachrichtentyp (Diagnose)
+    pub packet_counts: [u32; 8],
+    /// Wie oft die Entry-List bei ACC angefordert wurde (Diagnose)
+    pub entry_list_requests: u32,
+    /// Zuletzt aufgetretener Paketfehler (Diagnose, auch bei bestehender Verbindung)
+    pub last_parse_error: Option<String>,
+}
+
+impl AccState {
+    /// Fahrzeuge, für die ACC bereits Startnummer bzw. Fahrer geliefert hat
+    pub fn known_cars(&self) -> usize {
+        self.cars
+            .values()
+            .filter(|c| c.race_number > 0 || !c.drivers.is_empty())
+            .count()
+    }
 }
 
 impl AccState {
@@ -212,6 +229,7 @@ impl AccClient {
     fn receive_loop(self: Arc<Self>) {
         let mut buf = vec![0u8; 65536];
         let mut last_register = Instant::now();
+        let mut last_entry_request = Instant::now() - Duration::from_secs(10);
         while !self.stop.load(Ordering::SeqCst) {
             // Solange keine Verbindung besteht, Registrierung alle 2 s wiederholen (ACC evtl. noch nicht gestartet)
             if !self.state.lock().unwrap().connected && last_register.elapsed() > Duration::from_secs(2) {
@@ -223,15 +241,32 @@ impl AccClient {
                     let mut st = self.state.lock().unwrap();
                     st.last_packet = Some(Instant::now());
                     let was_connected = st.connected;
-                    if let Err(e) = handle_packet(&buf[..n], &mut st) {
-                        st.error = Some(format!("Paketfehler: {e}"));
-                    }
+                    let need_entry_list = match handle_packet(&buf[..n], &mut st) {
+                        Ok(need) => need,
+                        Err(e) => {
+                            st.last_parse_error = Some(format!("Typ {}: {e}", buf[0]));
+                            if !st.connected {
+                                st.error = Some(format!("Paketfehler: {e}"));
+                            }
+                            false
+                        }
+                    };
                     let just_connected = !was_connected && st.connected;
                     let id = st.connection_id;
+                    // Wie im SDK: Entry-List erneut anfordern, wenn Car-Updates für unbekannte Fahrzeuge
+                    // kommen (max. 1× pro Sekunde). In Replays ist die Liste beim Verbinden oft noch leer.
+                    let request_entries = st.connected
+                        && (just_connected
+                            || (need_entry_list && last_entry_request.elapsed() > Duration::from_secs(1)));
+                    if request_entries {
+                        st.entry_list_requests += 1;
+                        last_entry_request = Instant::now();
+                    }
                     drop(st);
-                    if just_connected {
-                        // Wie im SDK: direkt nach der Registrierung Entry-List und Track-Daten anfordern
+                    if request_entries {
                         let _ = self.send(&simple_request(REQUEST_ENTRY_LIST, id));
+                    }
+                    if just_connected {
                         let _ = self.send(&simple_request(REQUEST_TRACK_DATA, id));
                     }
                 }
@@ -370,9 +405,15 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub fn handle_packet(data: &[u8], st: &mut AccState) -> Result<(), String> {
+/// Verarbeitet ein Paket. Rückgabe `true`, wenn die Entry-List neu angefordert werden sollte.
+pub fn handle_packet(data: &[u8], st: &mut AccState) -> Result<bool, String> {
     let mut r = Reader(Cursor::new(data));
-    match r.u8()? {
+    let kind = r.u8()?;
+    if let Some(c) = st.packet_counts.get_mut(kind as usize) {
+        *c += 1;
+    }
+    let mut need_entry_list = false;
+    match kind {
         IN_REGISTRATION_RESULT => {
             let connection_id = r.i32()?;
             let success = r.u8()? > 0;
@@ -488,9 +529,19 @@ pub fn handle_packet(data: &[u8], st: &mut AccState) -> Result<(), String> {
                 st.hud_pages.push(r.string()?);
             }
         }
-        _ => {} // Car-Updates / Broadcasting-Events werden nicht benötigt
+        IN_REALTIME_CAR_UPDATE => {
+            let car_index = r.u16()?;
+            let _driver_index = r.u16()?;
+            let driver_count = r.u8()?;
+            // Rest (Position, Runden, Zeiten) wird nicht benötigt
+            need_entry_list = match st.cars.get(&car_index) {
+                None => true,
+                Some(c) => c.drivers.len() != driver_count as usize,
+            };
+        }
+        _ => {} // Broadcasting-Events werden nicht benötigt
     }
-    Ok(())
+    Ok(need_entry_list)
 }
 
 // ---------------------------------------------------------------------------
