@@ -37,6 +37,8 @@ pub struct Plan {
     pub free_click_y: f32,
     /// F7-Kamera: Mausbewegung nach unten (px) und wie lange „zurück“ (Pfeil runter) gehalten wird
     pub f7_mouse_px: i32,
+    /// Seitliche Drehung vor dem Neigen (px, positiv = rechts)
+    pub f7_yaw_px: i32,
     pub f7_back_ms: u64,
     pub focus_acc: bool,
     pub hud_page: Option<String>,
@@ -317,10 +319,19 @@ pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, c: &AtomicBoo
 /// Freie Kamera (F7) von oben: F7 drücken, mit gehaltener linker Maustaste im freien Bild
 /// senkrecht nach unten neigen (ACC begrenzt die Neigung selbst) und mit gehaltenem Pfeil runter
 /// aus dem Auto nach oben fahren.
-pub fn setup_f7_camera(mouse_px: i32, back_ms: u64, free_click_y: f32) {
+pub fn setup_f7_camera(mouse_px: i32, yaw_px: i32, back_ms: u64, free_click_y: f32) {
     keys::tap(keys::SCAN_F7);
     thread::sleep(Duration::from_millis(400));
     let old = keys::left_down_in_free_area(free_click_y);
+    // Erst seitlich drehen: F7 startet im Cockpit leicht zur Seite geschaut
+    if yaw_px != 0 {
+        let dir = yaw_px.signum() * 25;
+        for _ in 0..(yaw_px.abs() / 25).max(1) {
+            keys::mouse_move(dir, 0);
+            thread::sleep(Duration::from_millis(8));
+        }
+        thread::sleep(Duration::from_millis(60));
+    }
     let steps = (mouse_px.abs() / 50).max(1);
     for _ in 0..steps {
         keys::mouse_move(0, 50);
@@ -334,6 +345,9 @@ pub fn setup_f7_camera(mouse_px: i32, back_ms: u64, free_click_y: f32) {
         thread::sleep(Duration::from_millis(back_ms));
         keys::key_up(keys::SCAN_DOWN);
     }
+    // Replay-Leiste, die durch die Mausbewegung erscheint, per Klick ins Bild wieder ausblenden
+    thread::sleep(Duration::from_millis(150));
+    keys::click_free_area(free_click_y);
 }
 
 /// Stellt sicher, dass das Replay vorwärts läuft – sonst Play/Pause drücken.
@@ -543,7 +557,7 @@ fn run(
                 sleep_cancellable(Duration::from_millis(300), c)?;
             }
             if view.f7 {
-                setup_f7_camera(plan.f7_mouse_px, plan.f7_back_ms, plan.free_click_y);
+                setup_f7_camera(plan.f7_mouse_px, plan.f7_yaw_px, plan.f7_back_ms, plan.free_click_y);
                 log("  F7-Kamera von oben eingerichtet".into());
             }
 
@@ -873,6 +887,7 @@ mod sim {
             standings_toggle: false,
             free_click_y: 0.35,
             f7_mouse_px: 3000,
+            f7_yaw_px: 0,
             f7_back_ms: 1500,
             focus_acc: false,
             hud_page: None,

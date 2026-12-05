@@ -431,6 +431,7 @@ impl App {
             standings_toggle: self.cfg.standings_toggle,
             free_click_y: self.cfg.free_click_y,
             f7_mouse_px: self.cfg.f7_mouse_px,
+            f7_yaw_px: self.cfg.f7_yaw_px,
             f7_back_ms: self.cfg.f7_back_ms,
             focus_acc: self.cfg.focus_acc,
             hud_page: if self.cfg.hud_page.is_empty() { None } else { Some(self.cfg.hud_page.clone()) },
@@ -1185,12 +1186,15 @@ impl App {
                     ui.add(egui::DragValue::new(&mut self.cfg.f7_back_ms).range(0..=10000).speed(20).suffix(" ms"));
                     ui.label(RichText::new("Maus nach unten").color(MUTED));
                     ui.add(egui::DragValue::new(&mut self.cfg.f7_mouse_px).range(200..=20000).speed(50).suffix(" px"));
-                    let (px, ms, click_y) = (self.cfg.f7_mouse_px, self.cfg.f7_back_ms, self.cfg.free_click_y);
+                    ui.label(RichText::new("Drehung seitlich").color(MUTED));
+                    ui.add(egui::DragValue::new(&mut self.cfg.f7_yaw_px).range(-5000..=5000).speed(10).suffix(" px"))
+                        .on_hover_text("Dreht die Kamera vor dem Neigen. Positiv = nach rechts, negativ = nach links. So einstellen, dass das Auto im Bild senkrecht steht.");
+                    let (px, yaw, ms, click_y) = (self.cfg.f7_mouse_px, self.cfg.f7_yaw_px, self.cfg.f7_back_ms, self.cfg.free_click_y);
                     if ui.button("Test").on_hover_text("Holt ACC nach vorn und richtet die F7-Kamera auf das Auto im Fokus ein").clicked() {
                         self.run_replay_test("F7-Kamera", move |_| {
                             keys::click_free_area(click_y);
                             std::thread::sleep(Duration::from_millis(300));
-                            recorder::setup_f7_camera(px, ms, click_y);
+                            recorder::setup_f7_camera(px, yaw, ms, click_y);
                             "F7 + Maus + Pfeil runter gesendet – passt die Höhe?".into()
                         });
                     }

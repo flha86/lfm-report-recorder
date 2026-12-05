@@ -37,6 +37,8 @@ pub struct Config {
     /// Sicht von oben mit der freien Kamera (F7) statt cam_top
     pub top_f7: bool,
     pub f7_mouse_px: i32,
+    /// Seitliche Drehung der F7-Kamera vor dem Neigen (px, positiv = rechts)
+    pub f7_yaw_px: i32,
     pub f7_back_ms: u64,
     pub focus_acc: bool,
     pub hud_page: String,
@@ -75,6 +77,7 @@ impl Default for Config {
             free_click_y: 0.35,
             top_f7: true,
             f7_mouse_px: 3000,
+            f7_yaw_px: 300,
             f7_back_ms: 1500,
             focus_acc: true,
             hud_page: String::new(),
