@@ -31,6 +31,10 @@ fn main() -> eframe::Result<()> {
     if let Some(h) = std::env::var("LFMRR_H").ok().and_then(|h| h.parse().ok()) {
         size[1] = h; // nur für Screenshots im Debug-Build
     }
+    #[cfg(debug_assertions)]
+    if let Some(w) = std::env::var("LFMRR_W").ok().and_then(|w| w.parse().ok()) {
+        size[0] = w;
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("LFM Report Recorder (ACC)")

@@ -117,14 +117,16 @@ pub fn section<R>(ui: &mut egui::Ui, step: &str, title: &str, add: impl FnOnce(&
 pub fn tag(ui: &mut egui::Ui, step: &str, title: &str) {
     Frame::new()
         .fill(ACCENT)
-        .inner_margin(Margin { left: 10, right: 14, top: 5, bottom: 5 })
+        .inner_margin(Margin { left: 8, right: 10, top: 3, bottom: 3 })
         .show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 0.0;
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let font = FontId::new(12.0, bold());
                 if !step.is_empty() {
-                    ui.label(RichText::new(step).font(FontId::new(15.0, bold())).color(BG));
+                    ui.label(RichText::new(step).font(font.clone()).color(BG));
                 }
-                ui.label(RichText::new(title.to_uppercase()).font(FontId::new(15.0, bold())).color(BG));
+                ui.label(RichText::new(title.to_uppercase()).font(font).color(BG));
             });
         });
 }
