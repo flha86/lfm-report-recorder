@@ -1,0 +1,32 @@
+# Changelog
+
+Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
+
+## 0.3.0 – 05.12.2026
+- Neuer Reiter „Changelog“ in der App
+- README komplett überarbeitet, Changelog auch im Repository
+
+## 0.2.1 – 05.12.2026
+- Blaue Flagge: Wiedergabe-Tempo direkt als ×1 bis ×8 einstellbar
+- Blaue Flagge: Beschleunigen auch im Live-Replay; das Tempo steht vor dem Ende des Replays immer wieder auf ×1 (auch bei Abbruch)
+- Mehrere Vorfälle im Live-Replay: Für jeden Vorfall springt das Tool neu, damit das Replay nicht mittendrin endet
+- Versionsnummer im Fenstertitel und in der Kopfzeile
+
+## 0.2.0 – 05.12.2026
+- Aufnahme-Modi: Einzelner Vorfall, Mehrere Vorfälle (alle in einem Video), Blaue Flagge (ganze Runde, Start/Ende markieren)
+- Globales Tastenkürzel F9, auch direkt in ACC: Aufnahme starten, Vorfall markieren oder Rundenstart/-ende setzen
+- Probelauf: kompletter Ablauf in ACC ohne OBS-Aufnahme
+- Fertige Aufnahme wird automatisch umbenannt (z. B. Report_352579_S1_#44-Mustermann_07-18.mkv), „Ordner öffnen“
+- Report-Zähler pro Rennen mit Warnung ab 2 Reports
+- OBS-Check: Szene für Reports wählen, Anzeige von aktiver Szene und Aufnahmeordner, Prüfung beim Programmstart
+- Protokoll lässt sich kopieren und ist größer
+
+## 0.1.x – Testversionen
+- Aufnahme nach der LFM-Reporting-Guideline: Sichten der Beteiligten (Far Chase), optional Cockpit und Sicht von oben, Drittpartei-Modus
+- LFM-Entrylist über Session-ID und Split, alternativ Fahrzeugliste aus dem ACC-Replay; Zuordnung über „Fokus übernehmen“
+- Steuerung von OBS (Start, Pause, Fortsetzen, Stopp) über obs-websocket
+- Replay-Steuerung über die Broadcasting-API und für gespeicherte Replays über die Replay-Leiste per Tastatur
+- Standings (TAB) als eigener Abschnitt am Anfang, Replay wird nach der Aufnahme angehalten
+- Sicht von oben mit der freien Kamera F7 (automatisch oder von Hand mit Hinweisfenster)
+- Hinweis und Sperre, solange ACC noch keine Replay-Zeit meldet
+- Design in LFM-Farben, Programm-Icon und LFM-Logo
