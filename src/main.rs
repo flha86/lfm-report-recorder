@@ -914,7 +914,9 @@ fn full_name(d: &LfmDriver) -> String {
 /// Namensfeld hinter „Fokus übernehmen“: frei eintippen, mit LFM-Entrylist zusätzlich aus der Liste wählen
 /// (die Auswahl setzt auch das Auto)
 fn name_field(ui: &mut egui::Ui, id: &str, name: &mut String, slot: &mut Option<i32>, drivers: &[LfmDriver]) {
-    ui.add(text_field(name).hint_text("Fahrername").desired_width(170.0))
+    // Restbreite der Zeile nutzen (Platz für das Pfeilmenü lassen)
+    let w = (ui.available_width() - if drivers.is_empty() { 8.0 } else { 52.0 }).clamp(170.0, 460.0);
+    ui.add(text_field(name).hint_text("Fahrername").desired_width(w))
         .on_hover_text("Name für den Dateinamen. Mit LFM-Entrylist: Startnummer und Name, ohne: nur der Name");
     if drivers.is_empty() {
         return;
@@ -1349,7 +1351,7 @@ impl App {
                     theme::field_label(ui, label);
                     let before = *slot;
                     ui.horizontal_wrapped(|ui| {
-                        let w = (ui.available_width() - 520.0).clamp(200.0, 420.0);
+                        let w = (ui.available_width() * 0.3).clamp(170.0, 280.0);
                         driver_combo(ui, id, slot, &drivers, acc, map, &ex, w);
                         if ui.add_enabled(can_focus, egui::Button::new(&focus_btn_text)).on_hover_text(focus_tip).clicked() {
                             take_focus(slot, acc, session, map, extra);
