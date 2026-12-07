@@ -1038,7 +1038,7 @@ impl App {
     /// Rückmeldung zu F9: Hinweis im Tool, bei Auslösung per Tastenkürzel zusätzlich Ton und Einblendung über ACC.
     fn f9_feedback(&mut self, msg: String, ok: bool, from_key: bool) {
         if from_key && self.cfg.f9_sound {
-            hotkey::beep(ok);
+            hotkey::beep(ok, self.cfg.f9_volume);
         }
         self.f9_flash = Some((Instant::now(), msg, ok, from_key && self.cfg.f9_toast));
     }
@@ -1778,6 +1778,16 @@ impl App {
                     self.f9_feedback("Vorfall 1 markiert · 05:12.4 (Test)".into(), true, true);
                 }
             });
+            if self.cfg.f9_sound {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Lautstärke").color(MUTED));
+                    let r = ui.add(egui::Slider::new(&mut self.cfg.f9_volume, 1..=100).suffix(" %"));
+                    // Beim Loslassen kurz vorspielen
+                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                        hotkey::beep(true, self.cfg.f9_volume);
+                    }
+                });
+            }
             theme::hint(ui, "F9: Einzelner Vorfall → Aufnahme starten · Mehrere Vorfälle → Vorfall markieren · Blaue Flagge → Rundenstart/-ende setzen. Änderung wirkt nach Neustart des Tools.");
             if !self.f9_status.is_empty() {
                 theme::note(ui, WARN, format!("⚠ {}", self.f9_status));

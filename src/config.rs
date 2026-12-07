@@ -133,6 +133,8 @@ pub struct Config {
     pub hotkey_f9: bool,
     /// Bestätigungston bei F9
     pub f9_sound: bool,
+    /// Lautstärke des Bestätigungstons in Prozent
+    pub f9_volume: u8,
     /// Einblendung über ACC bei F9
     pub f9_toast: bool,
 }
@@ -244,6 +246,7 @@ impl Default for Config {
             obs_scene: String::new(),
             hotkey_f9: true,
             f9_sound: true,
+            f9_volume: 30,
             f9_toast: true,
         }
     }
