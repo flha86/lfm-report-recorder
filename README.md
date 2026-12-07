@@ -32,7 +32,7 @@ Offizielle Vorgaben: [ACC Reporting-Guideline von LFM (PDF)](https://drive.googl
 | Standings | TAB-Übersicht als eigener Abschnitt zu Beginn des Videos |
 | Ein Video | OBS wird zwischen den Sichten pausiert – keine Sprünge im Video |
 | Modi | Einzelner Vorfall · Mehrere Vorfälle · Blaue Flagge (ganze Runde, ×1–×8) |
-| F9 | globales Tastenkürzel, funktioniert auch direkt in ACC; Bestätigung per Ton und Einblendung über ACC |
+| F9 | globales Tastenkürzel, funktioniert auch direkt in ACC; während einer Aufnahme bricht F9 sie ab. Bestätigung per Ton und Einblendung über ACC, auch wenn eine Aufnahme ganz fertig ist |
 | Probelauf | kompletter Ablauf in ACC, ohne dass OBS aufnimmt |
 | Dateien | automatischer Dateiname, z. B. `Report_352579_S1_#44-Mustermann_07-18.mkv`, „Ordner öffnen“ |
 | Prüfungen | Videolänge (max. 3 min), Report-Zähler pro Rennen, OBS-Check, Warnung solange ACC keine Replay-Zeit meldet |
@@ -76,7 +76,7 @@ Unter **Einstellungen → Fahrer & Kameras** eintragen. Dann wird dein Auto nach
 2. **Fahrerliste:** Session-ID und Split eingeben → **Entrylist laden** (ohne LFM: **Fahrzeugliste aus ACC-Replay laden**).
 3. **Beteiligte Fahrer:** dich und den gemeldeten Fahrer wählen, bei Bedarf Drittpartei, Cockpit oder Sicht von oben.
 4. **Zeitfenster:** Modus wählen, Replay zum Vorfall spulen, Sekunden davor/danach einstellen.
-5. **Aufnahme:** Plan und Videolänge prüfen, optional erst **Probelauf**, dann **Aufnahme starten** (oder **F9** in ACC).
+5. **Aufnahme:** Plan und Videolänge prüfen, optional erst **Probelauf**, dann **Aufnahme starten** (oder **F9** in ACC). Erneut **F9** bricht die Aufnahme ab.
 
 Das Tool holt ACC in den Vordergrund, zeigt die Standings, spielt jede Sicht ab dem Startpunkt ab, steuert OBS und hält das Replay am Ende an.
 Dateiname und **„Ordner öffnen“** erscheinen im Protokoll.

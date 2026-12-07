@@ -122,6 +122,8 @@ struct App {
     pending_report: Option<ReportEntry>,
 
     job: Option<Job>,
+    /// Ende des aktuellen Jobs schon gemeldet (Ton/Einblendung „Aufnahme beendet“)
+    job_notified: bool,
     tab: Tab,
     logo: egui::TextureHandle,
 }
@@ -172,6 +174,7 @@ impl App {
             history: config::load_history(),
             pending_report: None,
             job: None,
+            job_notified: false,
             tab: Tab::Record,
             logo,
         };
@@ -416,6 +419,24 @@ impl App {
                 self.f9_pending += 1;
             }
         }
+        // Ende einer Aufnahme melden – erst wenn der Ablauf ganz fertig ist (inkl. Zurückstellen von
+        // Tempo, Mausrad und Anhalten des Replays), gleiche Einblendung wie bei F9
+        if let (Some(j), false) = (&self.job, self.job_notified) {
+            let g = j.progress.lock_ok();
+            if !g.running {
+                let cancelled = j.cancel.load(std::sync::atomic::Ordering::SeqCst);
+                let (msg, ok) = if cancelled {
+                    ("Aufnahme abgebrochen".to_string(), false)
+                } else if g.output_path.is_some() {
+                    (if g.dry_run { "Probelauf beendet" } else { "Aufnahme beendet" }.to_string(), true)
+                } else {
+                    ("Aufnahme fehlgeschlagen – Protokoll prüfen".to_string(), false)
+                };
+                drop(g);
+                self.job_notified = true;
+                self.f9_feedback(msg, ok, true);
+            }
+        }
         // Fertige Aufnahme in den Report-Zähler übernehmen
         if let (Some(j), true) = (&self.job, self.pending_report.is_some()) {
             let g = j.progress.lock_ok();
@@ -641,6 +662,7 @@ impl App {
         };
         self.cfg.save();
         self.job = Some(Job::start(plan, acc));
+        self.job_notified = false;
     }
 }
 
@@ -1333,7 +1355,12 @@ impl App {
             let mut f9 = std::mem::take(&mut self.f9_pending);
             let from_key = f9 > 0;
             if from_key && running {
-                self.f9_feedback("Aufnahme läuft – F9 ignoriert".into(), false, true);
+                // F9 während der Aufnahme: abbrechen (z. B. nach einem Fehler beim Start)
+                if let Some(j) = &self.job {
+                    if !j.cancel.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        self.f9_feedback("Aufnahme wird abgebrochen".into(), false, true);
+                    }
+                }
             }
             match self.cfg.record_mode {
                 RecordMode::Multi => {
@@ -1424,7 +1451,7 @@ impl App {
                     theme::hint(ui, "F9 setzt abwechselnd Start und Ende. Laut Guideline wird die ganze Runde gezeigt; schnellere Wiedergabe ist erlaubt und das Video darf länger als 3 Minuten sein.");
                 }
                 _ => {
-                    theme::hint(ui, "Replay in ACC zum Vorfall spulen und „Aufnahme starten“ klicken (oder F9 direkt in ACC) – diese Position ist der Bezugspunkt.");
+                    theme::hint(ui, "Replay in ACC zum Vorfall spulen und „Aufnahme starten“ klicken (oder F9 direkt in ACC) – diese Position ist der Bezugspunkt. F9 während der Aufnahme bricht sie ab.");
                 }
             }
             self.f9_pending = f9;
@@ -1530,7 +1557,7 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 if running {
-                    if theme::danger_button(ui, "Abbrechen").clicked() {
+                    if theme::danger_button(ui, "Abbrechen (F9)").clicked() {
                         if let Some(j) = &self.job {
                             j.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
                         }
@@ -1745,8 +1772,8 @@ impl App {
             ui.checkbox(&mut self.cfg.rename_files, "Fertige Aufnahme automatisch umbenennen (z. B. Report_352579_S1_#44-Mustermann_07-18.mkv)");
             ui.checkbox(&mut self.cfg.hotkey_f9, "Globales Tastenkürzel F9 (auch direkt in ACC)");
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.cfg.f9_sound, "Bestätigungston bei F9");
-                ui.checkbox(&mut self.cfg.f9_toast, "Einblendung über ACC bei F9");
+                ui.checkbox(&mut self.cfg.f9_sound, "Bestätigungston bei F9 und am Ende einer Aufnahme");
+                ui.checkbox(&mut self.cfg.f9_toast, "Einblendung über ACC bei F9 und am Ende einer Aufnahme");
                 if small_button(ui, "Testen").clicked() {
                     self.f9_feedback("Vorfall 1 markiert · 05:12.4 (Test)".into(), true, true);
                 }

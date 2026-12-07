@@ -2,6 +2,10 @@
 
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
+## 0.8.0 – 07.12.2026
+- F9 während einer Aufnahme bricht sie ab (vorher wurde F9 ignoriert)
+- Am Ende einer Aufnahme kommen Ton und Einblendung über ACC: „Aufnahme beendet“, „Aufnahme abgebrochen“ oder „Aufnahme fehlgeschlagen“. Das passiert erst, wenn alles fertig ist, also auch Tempo, Mausrad und Replay zurückgestellt sind. Abschaltbar wie bei F9
+
 ## 0.7.3 – 07.12.2026
 - Gespeichertes Replay: Vor dem Zurückspulen mit „−5 Seconds“ wird das Replay angehalten und erst danach fortgesetzt. Das spart Klicks, vor allem bei Blauer Flagge mit erhöhtem Tempo
 - F7-Kamera: Beim Zurückdrehen des Mausrads hält das Tool die linke Maustaste im Bild gedrückt (ohne Bewegung), weil ACC das Rad sonst ignoriert hat. Der Test-Knopf dreht nach 1,5 s auf dieselbe Weise zurück
