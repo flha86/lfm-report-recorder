@@ -118,11 +118,9 @@ pub struct Config {
     pub use_replay_bar: bool,
     /// Pause zwischen den Tastendrücken auf der Leiste (ms)
     pub bar_gap_ms: u64,
-    /// "auto" | "keys" | "api"
-    pub replay_mode: String,
+    pub replay_mode: ReplayMode,
 
-    /// "single" | "multi" | "blue"
-    pub record_mode: String,
+    pub record_mode: RecordMode,
     /// Blaue Flagge: so oft „Speed >“ in der Replay-Leiste
     pub blue_speed_steps: u32,
     /// Fertige Aufnahme automatisch umbenennen
@@ -135,6 +133,72 @@ pub struct Config {
     pub f9_sound: bool,
     /// Einblendung über ACC bei F9
     pub f9_toast: bool,
+}
+
+/// Aufnahme-Modus. In der config.json als Text gespeichert ("single" | "multi" | "blue");
+/// unbekannte Werte werden zu `Single`, damit eine alte oder handbearbeitete Datei lesbar bleibt.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(from = "String", into = "String")]
+pub enum RecordMode {
+    #[default]
+    Single,
+    Multi,
+    Blue,
+}
+
+impl From<String> for RecordMode {
+    fn from(s: String) -> Self {
+        match s.as_str() {
+            "multi" => RecordMode::Multi,
+            "blue" => RecordMode::Blue,
+            _ => RecordMode::Single,
+        }
+    }
+}
+
+impl From<RecordMode> for String {
+    fn from(m: RecordMode) -> String {
+        match m {
+            RecordMode::Single => "single",
+            RecordMode::Multi => "multi",
+            RecordMode::Blue => "blue",
+        }
+        .into()
+    }
+}
+
+/// Replay-Steuerung. In der config.json als Text gespeichert ("auto" | "keys" | "api").
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(from = "String", into = "String")]
+pub enum ReplayMode {
+    /// Gespeichertes Replay erkennen und dann die Tastatur nutzen, sonst direkte Befehle
+    #[default]
+    Auto,
+    /// Nur Tastatur und Replay-Leiste
+    Keys,
+    /// Nur direkte Befehle über die Broadcasting-API
+    Api,
+}
+
+impl From<String> for ReplayMode {
+    fn from(s: String) -> Self {
+        match s.as_str() {
+            "keys" => ReplayMode::Keys,
+            "api" => ReplayMode::Api,
+            _ => ReplayMode::Auto,
+        }
+    }
+}
+
+impl From<ReplayMode> for String {
+    fn from(m: ReplayMode) -> String {
+        match m {
+            ReplayMode::Auto => "auto",
+            ReplayMode::Keys => "keys",
+            ReplayMode::Api => "api",
+        }
+        .into()
+    }
 }
 
 impl Default for Config {
@@ -170,8 +234,8 @@ impl Default for Config {
             key_play_pause: crate::keys::KeyCombo::default(),
             use_replay_bar: true,
             bar_gap_ms: 80,
-            replay_mode: "auto".into(),
-            record_mode: "single".into(),
+            replay_mode: ReplayMode::Auto,
+            record_mode: RecordMode::Single,
             blue_speed_steps: 1,
             rename_files: true,
             obs_scene: String::new(),
@@ -253,6 +317,13 @@ mod tests {
         let c2: Config = load_json(Some(p.clone()));
         assert_eq!(c2.obs_port, 1234);
         assert!(!dir.join("config.json.tmp").exists());
+
+        // Modi bleiben als Text gespeichert und unbekannte Werte brechen das Laden nicht
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("\"record_mode\": \"single\"") && text.contains("\"replay_mode\": \"auto\""));
+        let c4: Config = serde_json::from_str(r#"{"record_mode": "blue", "replay_mode": "quatsch"}"#).unwrap();
+        assert_eq!(c4.record_mode, RecordMode::Blue);
+        assert_eq!(c4.replay_mode, ReplayMode::Auto);
 
         // beschädigt: Standardwerte, Sicherung, Warnung
         std::fs::write(&p, "{ kaputt").unwrap();

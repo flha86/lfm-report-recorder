@@ -534,6 +534,13 @@ pub fn setup_f7_camera(mouse_px: i32, yaw_px: i32, back_ms: u64, free_click_y: f
     keys::click_free_area(free_click_y);
 }
 
+/// Text des Hinweisfensters für die von Hand eingestellte F7-Kamera
+pub const F7_PROMPT: &str = "Freie Kamera (F7) für die Sicht von oben einstellen:\n\n\
+     1. In ACC F7 drücken\n\
+     2. Mit gehaltener linker Maustaste nach unten schauen\n\
+     3. Mit den Pfeiltasten die Höhe einstellen\n\n\
+     Das Replay ist angehalten. Mit OK setzt das Tool die Aufnahme fort.";
+
 /// Zeigt ein Hinweisfenster (über die Oberfläche) und wartet auf OK. Abbrechen beendet die Aufnahme.
 fn ask_user(p: &Mutex<Progress>, c: &AtomicBool, text: &str) -> Result<(), String> {
     {
@@ -577,7 +584,7 @@ fn play_with_enter(acc: &AccClient, gap_ms: u64, c: &AtomicBool) -> Result<bool,
 }
 
 /// Stellt sicher, dass das Replay vorwärts läuft – sonst Play/Pause drücken.
-fn ensure_playing(acc: &AccClient, key: &crate::keys::KeyCombo, use_bar: bool, gap_ms: u64, log: &dyn Fn(String), c: &AtomicBool) -> Result<(), String> {
+fn ensure_playing(acc: &AccClient, key: &crate::keys::KeyCombo, use_bar: bool, gap_ms: u64, free_click_y: f32, log: &dyn Fn(String), c: &AtomicBool) -> Result<(), String> {
     for attempt in 0..2 {
         let t1 = acc.snapshot().realtime.current_time_ms();
         sleep_cancellable(Duration::from_millis(500), c)?;
@@ -597,7 +604,7 @@ fn ensure_playing(acc: &AccClient, key: &crate::keys::KeyCombo, use_bar: bool, g
             if attempt == 0 {
                 bar::goto(bar::PAUSE, gap_ms);
             } else {
-                keys::click_free_area(0.35);
+                keys::click_free_area(free_click_y);
                 thread::sleep(Duration::from_millis(400));
                 bar::goto_right(bar::PAUSE, gap_ms + 40);
             }
@@ -782,11 +789,8 @@ fn run(
             let replay_from = (start_ms - tab_lead_ms - preroll_ms - f7_lead_ms).max(0.0);
             // Bei beschleunigter Wiedergabe Puffer, damit das Instant Replay nicht endet, bevor das Tempo zurück auf ×1 steht
             let duration = end_ms - replay_from + 1500.0 + if plan.speed_steps > 0 { 8000.0 * (1.0 + plan.speed_steps.min(7) as f32) } else { 0.0 };
-            let cur_now = acc.snapshot().realtime.current_time_ms();
-            // Kurz voraus: in gespeicherten Replays einfach weiterlaufen lassen. Live (Instant Replay) wird
-            // immer neu gesprungen, sonst endet das laufende Instant Replay mittendrin.
-            let ahead = false && cur_now <= replay_from && replay_from - cur_now < 15_000.0;
-            let base = if use_sequence || ahead {
+            // Live (Instant Replay) wird immer neu gesprungen, sonst endet das laufende Instant Replay mittendrin.
+            let base = if use_sequence {
                 None
             } else {
                 seek_replay(acc, replay_from, duration, car_for_replay, cam.unwrap_or(("", "")), seek_base, c)?
@@ -800,9 +804,6 @@ fn run(
                     // Fokus/Kamera nach dem Sprung erneut setzen (ACC setzt beim Instant Replay teils zurück)
                     sleep_cancellable(Duration::from_millis(200), c)?;
                     acc.change_focus(Some(car_for_replay as u16), cam)?;
-                }
-                None if ahead => {
-                    // Startpunkt liegt kurz voraus: einfach weiterlaufen lassen
                 }
                 None => {
                     if !use_sequence {
@@ -833,11 +834,7 @@ fn run(
                 ask_user(
                     p,
                     c,
-                    "Freie Kamera (F7) für die Sicht von oben einstellen:\n\n\
-                     1. In ACC F7 drücken\n\
-                     2. Mit gehaltener linker Maustaste nach unten schauen\n\
-                     3. Mit den Pfeiltasten die Höhe einstellen\n\n\
-                     Das Replay ist angehalten. Mit OK setzt das Tool die Aufnahme fort.",
+                    F7_PROMPT,
                 )?;
                 keys::focus_acc();
                 sleep_cancellable(Duration::from_millis(400), c)?;
@@ -847,7 +844,7 @@ fn run(
                 keys::click_free_area(plan.free_click_y);
                 sleep_cancellable(Duration::from_millis(300), c)?;
             } else {
-                ensure_playing(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, log, c)?;
+                ensure_playing(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, log, c)?;
                 if plan.speed_steps > 0 && !speed_applied {
                     // Blaue Flagge: Wiedergabe beschleunigen (Guideline erlaubt das hier).
                     // Gespeichertes Replay: einmal für alle Sichten; Live: pro Sicht, danach sofort zurück auf ×1.
@@ -945,26 +942,22 @@ fn run(
             if !reached {
                 log("  ⚠ Replay-Ende nicht erkannt – fahre fort".into());
             }
-            if speed_applied && !use_sequence {
-                // Live-Replay: vor dem Ende des Instant Replays zurück auf ×1, sonst geht das Replay kaputt
-                if can_pause && step < total_steps {
-                    let _ = obs.pause_record();
-                }
-                reset_speed(acc, plan);
-                speed_applied = false;
-                log("  Wiedergabe-Tempo zurück auf ×1".into());
-                if can_pause && step < total_steps {
-                    let _ = obs.resume_record();
-                }
-            }
-
-            if step < total_steps && can_pause {
+            let last = step == total_steps;
+            // Live-Replay mit Tempo: vor dem Ende des Instant Replays zurück auf ×1, sonst geht das Replay kaputt.
+            // Dabei darf nichts davon ins Video: auch nach der letzten Sicht erst pausieren (Stoppen geht auch pausiert).
+            let reset_now = speed_applied && !use_sequence;
+            if (!last || reset_now) && can_pause {
                 if let Err(e) = obs.pause_record() {
                     log(format!(
                         "  ⚠ Pausieren nicht möglich ({e}) – Sichtwechsel wird mit aufgenommen"
                     ));
                     can_pause = false;
                 }
+            }
+            if reset_now {
+                reset_speed(acc, plan);
+                speed_applied = false;
+                log("  Wiedergabe-Tempo zurück auf ×1".into());
             }
         }
         }
@@ -1059,10 +1052,11 @@ pub fn pause_replay(
 }
 
 pub fn fmt_time(ms: f32) -> String {
-    let total = (ms / 1000.0).max(0.0);
-    let h = (total / 3600.0) as u32;
-    let m = ((total % 3600.0) / 60.0) as u32;
-    let s = total % 60.0;
+    // Erst auf Zehntelsekunden runden, damit z. B. 59,96 s nicht als „00:60.0“ erscheint
+    let tenths = (ms.max(0.0) / 100.0).round() as u64;
+    let h = tenths / 36_000;
+    let m = (tenths / 600) % 60;
+    let s = (tenths % 600) as f32 / 10.0;
     if h > 0 {
         format!("{h}:{m:02}:{s:04.1}")
     } else {
@@ -1359,6 +1353,14 @@ mod sim {
         let calls: Vec<String> = obs_calls.lock_ok().iter().map(|c| c[4..].to_string()).collect();
         assert!(calls.is_empty(), "Probelauf darf OBS nicht ansprechen: {calls:?}");
         println!("Dauer: {:.1} s", t.elapsed().as_secs_f32());
+    }
+
+    #[test]
+    fn time_format_rounds_correctly() {
+        assert_eq!(fmt_time(59_960.0), "01:00.0");
+        assert_eq!(fmt_time(845_900.0), "14:05.9");
+        assert_eq!(fmt_time(3_599_990.0), "1:00:00.0");
+        assert_eq!(fmt_time(-5.0), "00:00.0");
     }
 
     #[test]

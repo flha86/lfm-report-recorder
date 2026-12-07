@@ -610,8 +610,12 @@ pub fn write_broadcasting_json(cfg: &BroadcastingJson) -> Result<PathBuf, String
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    if path.exists() {
-        let _ = std::fs::copy(&path, path.with_extension("json.bak"));
+    // Das Original nur einmal sichern: ein vorhandenes Backup wird nie überschrieben,
+    // sonst wäre es nach dem zweiten Schreiben verloren
+    let backup = path.with_extension("json.bak");
+    if path.exists() && !backup.exists() {
+        std::fs::copy(&path, &backup)
+            .map_err(|e| format!("Backup {} konnte nicht angelegt werden: {e}", backup.display()))?;
     }
     std::fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)

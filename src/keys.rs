@@ -170,15 +170,6 @@ mod imp {
             unsafe { SetCursorPos(x, y) };
         }
     }
-
-    /// Bewegt die Maus kurz hin und zurück. ACC wechselt dadurch von der Tastatur-Navigation der
-    /// Replay-Leiste in den Mausmodus, damit Tasten wie TAB wieder beim Spiel ankommen.
-    pub fn nudge_mouse() {
-        mouse_move(4, 0);
-        thread::sleep(Duration::from_millis(40));
-        mouse_move(-4, 0);
-        thread::sleep(Duration::from_millis(40));
-    }
 }
 
 #[cfg(not(windows))]
@@ -189,7 +180,6 @@ mod imp {
     pub fn key_down(_scan: u16) {}
     pub fn key_up(_scan: u16) {}
     pub fn tap(_scan: u16) {}
-    pub fn nudge_mouse() {}
     pub fn mouse_move(_dx: i32, _dy: i32) {}
     pub fn left_down_in_free_area(_y_ratio: f32) -> Option<(i32, i32)> {
         None
@@ -273,67 +263,6 @@ impl KeyCombo {
     }
 }
 
-/// Parst eine Tastenfolge wie "Left Left Enter" oder "Strg+Space Down Enter".
-pub fn parse_sequence(seq: &str) -> Result<Vec<KeyCombo>, String> {
-    let mut out = Vec::new();
-    for token in seq.split_whitespace() {
-        let mut k = KeyCombo::default();
-        for part in token.split('+') {
-            let p = part.trim();
-            match p.to_ascii_lowercase().as_str() {
-                "ctrl" | "strg" => k.ctrl = true,
-                "shift" | "umschalt" => k.shift = true,
-                "alt" => k.alt = true,
-                "" => {}
-                other => {
-                    let name = normalize_key(other);
-                    if scancode(&name).is_none() {
-                        return Err(format!("Unbekannte Taste „{p}“"));
-                    }
-                    k.key = name;
-                }
-            }
-        }
-        if k.key.is_empty() {
-            return Err(format!("Keine Taste in „{token}“"));
-        }
-        out.push(k);
-    }
-    Ok(out)
-}
-
-fn normalize_key(s: &str) -> String {
-    match s {
-        "links" | "left" | "pfeillinks" => "Left".into(),
-        "rechts" | "right" => "Right".into(),
-        "hoch" | "up" | "oben" => "Up".into(),
-        "runter" | "down" | "unten" => "Down".into(),
-        "enter" | "return" | "eingabe" => "Enter".into(),
-        "space" | "leertaste" | "leer" => "Space".into(),
-        "esc" | "escape" => "Escape".into(),
-        "tab" => "Tab".into(),
-        "pageup" | "bildauf" => "PageUp".into(),
-        "pagedown" | "bildab" => "PageDown".into(),
-        "home" | "pos1" => "Home".into(),
-        "end" | "ende" => "End".into(),
-        other => {
-            let mut c = other.chars();
-            match c.next() {
-                Some(f) => f.to_ascii_uppercase().to_string() + c.as_str(),
-                None => String::new(),
-            }
-        }
-    }
-}
-
-/// Spielt eine Tastenfolge ab (zwischen den Tasten `gap_ms` Pause).
-pub fn play_sequence(seq: &[KeyCombo], gap_ms: u64) {
-    for k in seq {
-        k.tap(50);
-        std::thread::sleep(std::time::Duration::from_millis(gap_ms));
-    }
-}
-
 /// Scancode (Set 1) zu einem egui-Tastennamen. Werte > 0xFF = erweiterte Taste.
 pub fn scancode(name: &str) -> Option<u16> {
     let letters = "QWERTYUIOP";
@@ -410,11 +339,5 @@ mod tests {
         assert_eq!(scancode("Left"), Some(0x14B));
         let k = KeyCombo { ctrl: true, key: "Space".into(), ..Default::default() };
         assert_eq!(k.label(), "Strg+Leertaste");
-        let seq = parse_sequence("Left left Strg+Enter f1").unwrap();
-        assert_eq!(seq.len(), 4);
-        assert_eq!(seq[1].key, "Left");
-        assert!(seq[2].ctrl && seq[2].key == "Enter");
-        assert_eq!(seq[3].key, "F1");
-        assert!(parse_sequence("Links Quatsch").is_err());
     }
 }

@@ -2,6 +2,13 @@
 
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
+## 0.5.2 – 07.12.2026
+- Blaue Flagge: Das Zurückstellen auf ×1 nach der letzten Sicht ist nicht mehr am Ende des Videos zu sehen
+- „broadcasting.json schreiben“: Das Backup der ursprünglichen Datei wird nicht mehr beim zweiten Schreiben überschrieben
+- Zeitanzeige: z. B. 59,96 s erscheint als „01:00.0“ statt „00:60.0“
+- Klick ins Bild nutzt überall die eingestellte Höhe
+- Code aufgeräumt (Modi als feste Typen, ungenutzter Code entfernt); config.json bleibt kompatibel
+
 ## 0.5.1 – 07.12.2026
 - Abbruch während der Standings: TAB bleibt nicht mehr gedrückt
 - Interner Fehler während der Aufnahme: Das Tool hängt nicht mehr auf „Aufnahme läuft“, lässt gehaltene Tasten los und beendet die OBS-Aufnahme
