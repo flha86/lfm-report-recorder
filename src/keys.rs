@@ -7,11 +7,14 @@ mod imp {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-        KEYEVENTF_SCANCODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEINPUT,
-        SendInput,
+        KEYEVENTF_SCANCODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
     };
     use windows_sys::Win32::Foundation::{POINT, RECT};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, SetCursorPos};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, SM_CXVIRTUALSCREEN,
+        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowTextW, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };
@@ -100,6 +103,32 @@ mod imp {
         unsafe { SendInput(1, i.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
     }
 
+    /// Maus-Ereignis mit absoluten Koordinaten (normiert auf den virtuellen Desktop)
+    fn mouse_abs(x: i32, y: i32, flags: u32) {
+        unsafe {
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2);
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2);
+            let nx = (((x - vx) as i64 * 65535) / (vw - 1) as i64) as i32;
+            let ny = (((y - vy) as i64 * 65535) / (vh - 1) as i64) as i32;
+            let i = [INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: nx,
+                        dy: ny,
+                        mouseData: 0,
+                        dwFlags: flags | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            }];
+            SendInput(1, i.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+
     fn mouse_button(flags: u32) {
         let i = [INPUT {
             r#type: INPUT_MOUSE,
@@ -110,57 +139,70 @@ mod imp {
         unsafe { SendInput(1, i.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
     }
 
-    /// Klickt ins freie Bild von ACC (Mitte, `y_ratio` der Fensterhöhe von oben), um die Replay-Leiste
-    /// auszublenden. Die Mausposition wird danach wiederhergestellt.
-    pub fn click_free_area(y_ratio: f32) -> bool {
+    /// Holt ACC nach vorn und stellt den Mauszeiger sicher auf die Bildmitte (`y_ratio` der
+    /// Fensterhöhe von oben). Die Bewegung läuft als echte Mausbewegung (SendInput), damit auch
+    /// ACC sie mitbekommt; SetCursorPos allein setzt nur den Windows-Zeiger. Erst wenn der Zeiger
+    /// nachweislich dort steht, geht es weiter.
+    /// Rückgabe: Zielpunkt und alte Mausposition, oder None ohne ACC-Fenster.
+    fn move_to_free_area(y_ratio: f32) -> Option<((i32, i32), Option<(i32, i32)>)> {
         unsafe {
             let hwnd = find_acc();
             if hwnd.is_null() {
-                return false;
+                return None;
             }
             let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
             if GetWindowRect(hwnd, &mut r) == 0 || r.right <= r.left {
-                return false;
+                return None;
             }
             let mut old = POINT { x: 0, y: 0 };
-            let had_old = GetCursorPos(&mut old) != 0;
+            let old = (GetCursorPos(&mut old) != 0).then_some((old.x, old.y));
+            if GetForegroundWindow() != hwnd {
+                SetForegroundWindow(hwnd);
+                thread::sleep(Duration::from_millis(150));
+            }
             let x = (r.left + r.right) / 2;
             let y = r.top + ((r.bottom - r.top) as f32 * y_ratio.clamp(0.05, 0.9)) as i32;
-            SetCursorPos(x, y);
-            thread::sleep(Duration::from_millis(60));
-            mouse_button(MOUSEEVENTF_LEFTDOWN);
-            thread::sleep(Duration::from_millis(50));
-            mouse_button(MOUSEEVENTF_LEFTUP);
-            thread::sleep(Duration::from_millis(60));
-            if had_old {
-                SetCursorPos(old.x, old.y);
+            for _ in 0..10 {
+                mouse_abs(x, y, 0);
+                thread::sleep(Duration::from_millis(30));
+                // Kleines Wackeln als relative Bewegung, falls ACC nur relative Mausdaten auswertet
+                mouse_move(1, 0);
+                mouse_move(-1, 0);
+                SetCursorPos(x, y);
+                thread::sleep(Duration::from_millis(40));
+                let mut p = POINT { x: 0, y: 0 };
+                if GetCursorPos(&mut p) != 0 && (p.x - x).abs() <= 2 && (p.y - y).abs() <= 2 {
+                    break;
+                }
             }
-            true
+            thread::sleep(Duration::from_millis(60));
+            Some(((x, y), old))
         }
+    }
+
+    /// Klickt ins freie Bild von ACC (Mitte, `y_ratio` der Fensterhöhe von oben), um die Replay-Leiste
+    /// auszublenden. Der Zeiger wird vorher sicher in die Mitte gebracht und danach zurückgesetzt.
+    pub fn click_free_area(y_ratio: f32) -> bool {
+        let Some(((x, y), old)) = move_to_free_area(y_ratio) else {
+            return false;
+        };
+        mouse_abs(x, y, MOUSEEVENTF_LEFTDOWN);
+        thread::sleep(Duration::from_millis(50));
+        mouse_abs(x, y, MOUSEEVENTF_LEFTUP);
+        thread::sleep(Duration::from_millis(60));
+        if let Some((ox, oy)) = old {
+            unsafe { SetCursorPos(ox, oy) };
+        }
+        true
     }
 
     /// Drückt die linke Maustaste im freien Bild von ACC und hält sie (für die F7-Kamera).
     /// Rückgabe: alte Mausposition zum Wiederherstellen.
     pub fn left_down_in_free_area(y_ratio: f32) -> Option<(i32, i32)> {
-        unsafe {
-            let hwnd = find_acc();
-            if hwnd.is_null() {
-                return None;
-            }
-            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            if GetWindowRect(hwnd, &mut r) == 0 || r.right <= r.left {
-                return None;
-            }
-            let mut old = POINT { x: 0, y: 0 };
-            GetCursorPos(&mut old);
-            let x = (r.left + r.right) / 2;
-            let y = r.top + ((r.bottom - r.top) as f32 * y_ratio.clamp(0.05, 0.9)) as i32;
-            SetCursorPos(x, y);
-            thread::sleep(Duration::from_millis(60));
-            mouse_button(MOUSEEVENTF_LEFTDOWN);
-            thread::sleep(Duration::from_millis(60));
-            Some((old.x, old.y))
-        }
+        let ((x, y), old) = move_to_free_area(y_ratio)?;
+        mouse_abs(x, y, MOUSEEVENTF_LEFTDOWN);
+        thread::sleep(Duration::from_millis(60));
+        old
     }
 
     pub fn left_up_restore(old: Option<(i32, i32)>) {
