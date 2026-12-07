@@ -8,7 +8,7 @@ mod imp {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
         KEYEVENTF_SCANCODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
-        MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
+        MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
     };
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -196,6 +196,38 @@ mod imp {
         true
     }
 
+    /// Dreht das Mausrad im freien Bild von ACC um `notches` Rasten (positiv = nach oben).
+    /// Der Zeiger wird dafür in die Bildmitte gebracht, damit das Rad nicht an einem anderen
+    /// Fenster (z. B. dem Tool) landet.
+    pub fn wheel_in_free_area(y_ratio: f32, notches: i32) -> bool {
+        if notches == 0 {
+            return true;
+        }
+        if move_to_free_area(y_ratio).is_none() {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(80));
+        for _ in 0..notches.abs() {
+            let i = [INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: 0,
+                        dy: 0,
+                        // WHEEL_DELTA = 120 pro Raste, negativ = nach unten
+                        mouseData: (120 * notches.signum()) as u32,
+                        dwFlags: MOUSEEVENTF_WHEEL,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            }];
+            unsafe { SendInput(1, i.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+            thread::sleep(Duration::from_millis(120));
+        }
+        true
+    }
+
     /// Drückt die linke Maustaste im freien Bild von ACC und hält sie (für die F7-Kamera).
     /// Rückgabe: alte Mausposition zum Wiederherstellen.
     pub fn left_down_in_free_area(y_ratio: f32) -> Option<(i32, i32)> {
@@ -227,6 +259,9 @@ mod imp {
         None
     }
     pub fn left_up_restore(_old: Option<(i32, i32)>) {}
+    pub fn wheel_in_free_area(_y_ratio: f32, _notches: i32) -> bool {
+        true
+    }
     pub fn click_free_area(_y_ratio: f32) -> bool {
         true
     }

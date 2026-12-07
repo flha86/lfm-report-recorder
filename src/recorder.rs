@@ -55,6 +55,8 @@ pub struct Plan {
     /// Seitliche Drehung vor dem Neigen (px, positiv = rechts)
     pub f7_yaw_px: i32,
     pub f7_back_ms: u64,
+    /// Mausrad-Rasten nach oben vor dem Hochfahren (macht die F7-Kamera schneller)
+    pub f7_wheel: i32,
     /// F7-Kamera nicht automatisch einrichten, sondern Hinweisfenster zeigen
     pub f7_manual: bool,
     /// Kamera, mit der die Replay-Leiste bedient wird (Verfolgerkamera)
@@ -550,9 +552,9 @@ pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, free_click_y:
 }
 
 /// Freie Kamera (F7) von oben: F7 drücken, mit gehaltener linker Maustaste im freien Bild
-/// senkrecht nach unten neigen (ACC begrenzt die Neigung selbst) und mit gehaltenem Pfeil runter
-/// aus dem Auto nach oben fahren.
-pub fn setup_f7_camera(mouse_px: i32, yaw_px: i32, back_ms: u64, free_click_y: f32) {
+/// senkrecht nach unten neigen (ACC begrenzt die Neigung selbst), mit dem Mausrad schneller stellen
+/// und mit gehaltenem Pfeil runter aus dem Auto nach oben fahren.
+pub fn setup_f7_camera(mouse_px: i32, yaw_px: i32, back_ms: u64, wheel: i32, free_click_y: f32) {
     keys::tap(keys::SCAN_F7);
     thread::sleep(Duration::from_millis(400));
     let old = keys::left_down_in_free_area(free_click_y);
@@ -573,6 +575,11 @@ pub fn setup_f7_camera(mouse_px: i32, yaw_px: i32, back_ms: u64, free_click_y: f
     thread::sleep(Duration::from_millis(100));
     keys::left_up_restore(old);
     thread::sleep(Duration::from_millis(200));
+    if wheel != 0 {
+        // Mausrad nach oben: F7-Kamera fährt schneller
+        keys::wheel_in_free_area(free_click_y, wheel);
+        thread::sleep(Duration::from_millis(150));
+    }
     if back_ms > 0 {
         keys::key_down(keys::SCAN_DOWN);
         thread::sleep(Duration::from_millis(back_ms));
@@ -919,7 +926,7 @@ fn run(
                     sleep_cancellable(Duration::from_millis(300), c)?;
                 }
                 if view.f7 {
-                    setup_f7_camera(plan.f7_mouse_px, plan.f7_yaw_px, plan.f7_back_ms, plan.free_click_y);
+                    setup_f7_camera(plan.f7_mouse_px, plan.f7_yaw_px, plan.f7_back_ms, plan.f7_wheel, plan.free_click_y);
                     log("  F7-Kamera von oben eingerichtet".into());
                 } else if use_sequence && cam.is_some() {
                     // Jetzt erst die Kamera der Sicht setzen (z. B. Helicam, Cockpit)
@@ -1295,6 +1302,7 @@ mod sim {
             f7_mouse_px: 3000,
             f7_yaw_px: 0,
             f7_back_ms: 1500,
+            f7_wheel: 0,
             f7_manual: false,
             nav_camera: (String::new(), String::new()),
             focus_acc: false,
@@ -1373,6 +1381,7 @@ mod sim {
             f7_mouse_px: 3000,
             f7_yaw_px: 0,
             f7_back_ms: 1500,
+            f7_wheel: 0,
             f7_manual: false,
             nav_camera: (String::new(), String::new()),
             focus_acc: false,
