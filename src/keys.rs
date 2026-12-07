@@ -181,18 +181,18 @@ mod imp {
     }
 
     /// Klickt ins freie Bild von ACC (Mitte, `y_ratio` der Fensterhöhe von oben), um die Replay-Leiste
-    /// auszublenden. Der Zeiger wird vorher sicher in die Mitte gebracht und danach zurückgesetzt.
+    /// auszublenden. Der Zeiger wird vorher sicher in die Mitte gebracht und bleibt danach dort:
+    /// ACC wertet den Klick erst im nächsten Bild aus und liest dabei die aktuelle Zeigerposition.
+    /// Ein sofortiges Zurücksetzen ließ den Klick deshalb an der alten Stelle landen.
     pub fn click_free_area(y_ratio: f32) -> bool {
-        let Some(((x, y), old)) = move_to_free_area(y_ratio) else {
+        let Some(((x, y), _old)) = move_to_free_area(y_ratio) else {
             return false;
         };
+        thread::sleep(Duration::from_millis(120));
         mouse_abs(x, y, MOUSEEVENTF_LEFTDOWN);
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(80));
         mouse_abs(x, y, MOUSEEVENTF_LEFTUP);
-        thread::sleep(Duration::from_millis(60));
-        if let Some((ox, oy)) = old {
-            unsafe { SetCursorPos(ox, oy) };
-        }
+        thread::sleep(Duration::from_millis(150));
         true
     }
 
