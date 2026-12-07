@@ -2,6 +2,10 @@
 
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
+## 0.7.3 – 07.12.2026
+- Gespeichertes Replay: Vor dem Zurückspulen mit „−5 Seconds“ wird das Replay angehalten und erst danach fortgesetzt. Das spart Klicks, vor allem bei Blauer Flagge mit erhöhtem Tempo
+- F7-Kamera: Beim Zurückdrehen des Mausrads hält das Tool die linke Maustaste im Bild gedrückt (ohne Bewegung), weil ACC das Rad sonst ignoriert hat. Der Test-Knopf dreht nach 1,5 s auf dieselbe Weise zurück
+
 ## 0.7.2 – 07.12.2026
 - Blaue Flagge: Das Tempo wird nach der Aufnahme schrittweise zurückgestellt und nach jedem Druck gemessen, bis es bei ×1 steht. Vorher landete es durch zu viele Klicks bei ×0,125
 - F7-Kamera: Vor dem Zurückdrehen des Mausrads klickt das Tool ins Bild, damit ACC sicher im Vordergrund ist und die Replay-Leiste das Rad nicht abfängt

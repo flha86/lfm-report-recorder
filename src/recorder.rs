@@ -625,11 +625,24 @@ pub fn setup_f7_camera(mouse_px: i32, yaw_px: i32, back_ms: u64, wheel: i32, fre
 
 /// Dreht das Mausrad so viele Rasten nach unten, wie `setup_f7_camera` nach oben gedreht hat.
 fn restore_f7_wheel(plan: &Plan) {
-    // Erst ein echter Klick ins Bild: holt ACC sicher in den Vordergrund (nach dem Stoppen der
-    // Aufnahme ist das nicht garantiert) und blendet die Replay-Leiste aus, die sonst das Rad abfangen kann.
-    keys::click_free_area(plan.free_click_y);
+    f7_wheel_back(plan.free_click_y, plan.f7_wheel);
+}
+
+/// Mausrad `notches` Rasten nach unten in der F7-Kamera. Erst ein echter Klick ins Bild (ACC sicher im
+/// Vordergrund, Replay-Leiste aus). Ein Rad ohne gehaltene Taste hat ACC am Ende der Sicht vermutlich
+/// ignoriert; deshalb wie beim Neigen die linke Taste im Bild halten (ohne Bewegung, die Kamera dreht
+/// sich also nicht) und dabei drehen.
+pub fn f7_wheel_back(free_click_y: f32, notches: i32) {
+    if notches <= 0 {
+        return;
+    }
+    keys::click_free_area(free_click_y);
     thread::sleep(Duration::from_millis(300));
-    keys::wheel_in_free_area(plan.free_click_y, -plan.f7_wheel);
+    let _ = keys::left_down_in_free_area(free_click_y);
+    thread::sleep(Duration::from_millis(150));
+    keys::wheel(-notches);
+    thread::sleep(Duration::from_millis(100));
+    keys::left_up_restore(None);
     thread::sleep(Duration::from_millis(150));
 }
 
@@ -911,6 +924,13 @@ fn run(
                             "ACC ist nicht zum Startpunkt {} zurückgesprungen. Replay-Leiste unter ⚙ Einstellungen aktivieren.",
                             fmt_time(replay_from)
                         ));
+                    }
+                    if acc.snapshot().realtime.current_time_ms() > replay_from + 1000.0 {
+                        // Zurückspulen im angehaltenen Replay: sonst läuft es (bei Blauer Flagge mit
+                        // erhöhtem Tempo) weiter und braucht viel mehr „−5 Seconds“. Fortgesetzt wird danach.
+                        if !pause_replay(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, c)? {
+                            log("  ⚠ Replay ließ sich vor dem Zurückspulen nicht anhalten".into());
+                        }
                     }
                     if !rewind_by_bar(acc, replay_from, plan.bar_gap_ms, plan.free_click_y, c)? {
                         return Err(format!("ACC ist nicht zum Startpunkt {} zurückgesprungen", fmt_time(replay_from)));
