@@ -108,6 +108,8 @@ pub struct Config {
     /// Seitliche Drehung der F7-Kamera vor dem Neigen (px, positiv = rechts)
     pub f7_yaw_px: i32,
     pub f7_back_ms: u64,
+    /// Mausrad-Rasten nach oben vor dem Hochfahren (F7-Kamera schneller)
+    pub f7_wheel: i32,
     /// F7-Kamera von Hand einstellen (Hinweisfenster) statt automatisch
     pub f7_manual: bool,
     pub focus_acc: bool,
@@ -228,6 +230,7 @@ impl Default for Config {
             f7_mouse_px: 4000,
             f7_yaw_px: 650,
             f7_back_ms: 3000,
+            f7_wheel: 2,
             f7_manual: false,
             focus_acc: true,
             hud_page: String::new(),
