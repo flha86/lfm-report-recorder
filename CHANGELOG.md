@@ -2,6 +2,9 @@
 
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
+## 0.10.1 – 07.12.2026
+- Fahrerzeilen: Auto-Feld schmaler, Namensfeld nutzt die restliche Breite
+
 ## 0.10.0 – 07.12.2026
 - Namensfeld hinter „Fokus übernehmen“ für jeden Beteiligten. Mit LFM-Entrylist wird der Name beim Wählen des Fahrers übernommen und lässt sich über das Pfeilmenü aus der Entrylist wählen, sonst von Hand eintippen
 - Dateiname nutzt diese Namen: mit LFM-Entrylist Startnummer und Name (`Nr44-Max-Mustermann`), ohne Entrylist nur der Name (`Max-Mustermann`)
