@@ -30,7 +30,7 @@ pub struct NameInfo {
     pub track: String,
     /// JJJJ-MM-TT
     pub date: String,
-    /// (Startnummer, Nachname)
+    /// (Startnummer, Name); Startnummer 0 = nur der Name
     pub reported: Option<(i32, String)>,
     pub me: Option<(i32, String)>,
     /// Gegenpart des Gemeldeten: als Drittpartei der zweite Beteiligte, sonst ich
@@ -62,6 +62,8 @@ impl NameInfo {
 
 fn driver(d: &Option<(i32, String)>) -> String {
     match d {
+        // Name ohne Startnummer (von Hand eingetragen, ohne LFM-Entrylist)
+        Some((0, name)) => name.trim().to_string(),
         // Ohne Startnummer (nur über „Fokus übernehmen“ zugeordnet): ACC-Fahrzeugindex = -Nummer - 1
         Some((rn, _)) if *rn < 0 => format!("Auto{}", -rn - 1),
         Some((rn, name)) if !name.trim().is_empty() => format!("Nr{rn}-{}", name.trim()),
@@ -214,6 +216,9 @@ mod tests {
         // nur über „Fokus übernehmen“ zugeordnet: keine Startnummer, ACC-Index 4
         let f = NameInfo { reported: Some((-5, "Fahrzeug ACC-Index 4".into())), other: Some((-1, String::new())), ..Default::default() };
         assert_eq!(render("{beteiligte}", &f), "Auto4_vs_Auto0");
+        // von Hand eingetragene Namen: mit LFM samt Nummer, ohne nur der Name
+        let h = NameInfo { reported: Some((44, "Max Mustermann".into())), other: Some((0, "Erika Muster".into())), ..Default::default() };
+        assert_eq!(render("{beteiligte}", &h), "Nr44-Max-Mustermann_vs_Erika-Muster");
         let m = NameInfo { mode: RecordMode::Multi, incidents: 3, ..Default::default() };
         assert_eq!(render("{modus}", &m), "3Vorfaelle");
     }
