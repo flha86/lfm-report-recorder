@@ -2,6 +2,9 @@
 
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
+## 0.6.2 – 07.12.2026
+- Klick ins Bild: Der Mauszeiger bleibt danach in der Bildmitte stehen statt sofort zurückzuspringen. ACC wertet den Klick erst etwas später aus und hat ihn sonst an der alten Mausposition ausgeführt
+
 ## 0.6.1 – 07.12.2026
 - Klick ins Bild: Das Tool holt ACC nach vorn, bewegt den Mauszeiger als echte Mausbewegung in die Mitte und klickt erst, wenn er dort steht. Vorher landete der Klick teils dort, wo die Maus zuletzt war (z. B. über dem Tool oder dem Standings-HUD)
 
