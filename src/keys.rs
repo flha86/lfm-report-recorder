@@ -207,6 +207,12 @@ mod imp {
             return false;
         }
         thread::sleep(Duration::from_millis(80));
+        wheel(notches);
+        true
+    }
+
+    /// Dreht das Mausrad an der aktuellen Zeigerposition um `notches` Rasten (positiv = nach oben).
+    pub fn wheel(notches: i32) {
         for _ in 0..notches.abs() {
             let i = [INPUT {
                 r#type: INPUT_MOUSE,
@@ -225,7 +231,6 @@ mod imp {
             unsafe { SendInput(1, i.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
             thread::sleep(Duration::from_millis(120));
         }
-        true
     }
 
     /// Drückt die linke Maustaste im freien Bild von ACC und hält sie (für die F7-Kamera).
@@ -262,6 +267,7 @@ mod imp {
     pub fn wheel_in_free_area(_y_ratio: f32, _notches: i32) -> bool {
         true
     }
+    pub fn wheel(_notches: i32) {}
     pub fn click_free_area(_y_ratio: f32) -> bool {
         true
     }
