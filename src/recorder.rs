@@ -131,18 +131,32 @@ fn reset_speed(acc: &AccClient, plan: &Plan) {
         let _ = acc.change_focus(None, Some((plan.nav_camera.0.as_str(), plan.nav_camera.1.as_str())));
         thread::sleep(Duration::from_millis(400));
     }
-    // Ein Druck mehr als nötig schadet nicht (×1 ist das Minimum)
-    change_speed(plan.speed_steps.min(7) + 1, false, plan.bar_gap_ms);
-    keys::click_free_area(plan.free_click_y);
-    thread::sleep(Duration::from_millis(300));
+    // Immer 8× „Speed <“: zu viele Drücke schaden nicht (×1 ist das Minimum), und so passt es auch,
+    // wenn das Tempo beim Einstellen doppelt übernommen wurde. Läuft das Replay danach noch
+    // schneller als ×1, war die Auswahl falsch: dann über den Rand erneut versuchen.
+    for attempt in 0..3 {
+        change_speed(8, false, plan.bar_gap_ms, plan.free_click_y, attempt);
+        keys::click_free_area(plan.free_click_y);
+        thread::sleep(Duration::from_millis(300));
+        if replay_rate(acc) < 1.4 {
+            break;
+        }
+    }
+}
+
+/// Wiedergabe-Tempo aus der Replay-Zeit (0 = angehalten, 1 = normal)
+fn replay_rate(acc: &AccClient) -> f32 {
+    let t1 = acc.snapshot().realtime.current_time_ms();
+    thread::sleep(Duration::from_millis(800));
+    (acc.snapshot().realtime.current_time_ms() - t1) / 800.0
 }
 
 /// Stellt das Wiedergabe-Tempo über die Replay-Leiste ein („Speed >“ bzw. „Speed <“ n-mal).
-fn change_speed(steps: u32, faster: bool, gap_ms: u64) {
+fn change_speed(steps: u32, faster: bool, gap_ms: u64, free_click_y: f32, attempt: u32) {
     if steps == 0 {
         return;
     }
-    bar::goto(if faster { bar::SPEED_UP } else { bar::SPEED_DOWN }, gap_ms);
+    bar::select(if faster { bar::SPEED_UP } else { bar::SPEED_DOWN }, gap_ms, free_click_y, attempt);
     for _ in 0..steps {
         bar::enter(gap_ms);
     }
@@ -360,10 +374,51 @@ pub mod bar {
         KeyCombo { key: name.into(), ..Default::default() }
     }
 
-    /// Fährt ganz nach links an den Rand („Quit Replay“, wird nie bestätigt) und zählt von dort mit
-    /// Pfeil rechts zur Zielposition. LAST + 2 Schritte reichen von jeder Position (+1 für den
-    /// Tastendruck, der die Leiste aktiviert).
-    pub fn goto(target: i32, gap_ms: u64) {
+    /// Wählt `target` in der Leiste aus, ohne über den Rand zu zählen: Klick ins Bild blendet die
+    /// Leiste aus, danach öffnet der erste Tastendruck sie unsichtbar auf „Play/Pause“ (ohne die
+    /// Auswahl zu bewegen). Von dort sind es nur noch wenige Schritte. Pfeil hoch/runter bewegt
+    /// die Auswahl nicht; zweimal hoch blendet die Leiste auf „Play/Pause“ ein.
+    /// Liefert false, wenn das ACC-Fenster nicht gefunden wurde (dann wurde nichts gedrückt).
+    pub fn goto(target: i32, gap_ms: u64, free_click_y: f32) -> bool {
+        if !crate::keys::click_free_area(free_click_y) {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(300.max(gap_ms)));
+        let (k, n) = if target == PAUSE {
+            (key("Up"), 2)
+        } else if target < PAUSE {
+            // +1 für den Tastendruck, der die Leiste aktiviert
+            (key("Left"), PAUSE - target + 1)
+        } else {
+            (key("Right"), target - PAUSE + 1)
+        };
+        for _ in 0..n {
+            k.tap(30);
+            thread::sleep(Duration::from_millis(gap_ms));
+        }
+        true
+    }
+
+    /// Wählt `target` aus; `attempt` bestimmt den Weg: 0 = über „Play/Pause“ (schnell),
+    /// 1 = alter Weg über den linken Rand, ab 2 = über den rechten Rand mit mehr Pause.
+    /// Bei Weg 1 und 2 wird die Leiste vorher per Klick zurückgesetzt.
+    pub fn select(target: i32, gap_ms: u64, free_click_y: f32, attempt: u32) {
+        if attempt == 0 && goto(target, gap_ms, free_click_y) {
+            return;
+        }
+        crate::keys::click_free_area(free_click_y);
+        thread::sleep(Duration::from_millis(400));
+        if attempt <= 1 {
+            goto_edge(target, gap_ms);
+        } else {
+            goto_right(target, gap_ms + 40);
+        }
+    }
+
+    /// Alter Weg: fährt ganz nach links an den Rand („Quit Replay“, wird nie bestätigt) und zählt
+    /// von dort mit Pfeil rechts zur Zielposition. LAST + 2 Schritte reichen von jeder Position
+    /// (+1 für den Tastendruck, der die Leiste aktiviert).
+    pub fn goto_edge(target: i32, gap_ms: u64) {
         let right = key("Right");
         let left = key("Left");
         for _ in 0..(LAST + 2) {
@@ -453,7 +508,7 @@ pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, free_click_y:
     if now <= target_ms {
         // Ziel liegt vorne (z. B. nächster Vorfall): mit „+5 Seconds“ vorspulen, den Rest läuft das Replay
         if target_ms - now > 15_000.0 {
-            bar::goto(bar::PLUS5, gap_ms);
+            bar::select(bar::PLUS5, gap_ms, free_click_y, 0);
             for _ in 0..400 {
                 check_cancel(c)?;
                 if acc.snapshot().realtime.current_time_ms() >= target_ms - 6000.0 {
@@ -468,16 +523,10 @@ pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, free_click_y:
         }
         return Ok(true);
     }
-    // Erster Versuch über den linken Rand (schnell), danach Leiste per Klick zurücksetzen und
-    // über den rechten Rand mit mehr Pause zwischen den Tasten (robust).
-    for attempt in 0..2 {
-        if attempt == 0 {
-            bar::goto(bar::MINUS5, gap_ms);
-        } else {
-            keys::click_free_area(free_click_y);
-            sleep_cancellable(Duration::from_millis(500), c)?;
-            bar::goto_right(bar::MINUS5, gap_ms + 40);
-        }
+    // Erst über „Play/Pause“ (schnell), danach über den linken und zuletzt den rechten Rand (robust).
+    for attempt in 0..3 {
+        check_cancel(c)?;
+        bar::select(bar::MINUS5, gap_ms, free_click_y, attempt);
         let mut worked = false;
         for i in 0..400 {
             check_cancel(c)?;
@@ -601,13 +650,8 @@ fn ensure_playing(acc: &AccClient, key: &crate::keys::KeyCombo, use_bar: bool, g
             if attempt == 0 {
                 log("  Replay steht – drücke Play in der Replay-Leiste".into());
             }
-            if attempt == 0 {
-                bar::goto(bar::PAUSE, gap_ms);
-            } else {
-                keys::click_free_area(free_click_y);
-                thread::sleep(Duration::from_millis(400));
-                bar::goto_right(bar::PAUSE, gap_ms + 40);
-            }
+            // Erst über „Play/Pause“, dann über den rechten Rand
+            bar::select(bar::PAUSE, gap_ms, free_click_y, attempt * 2);
             bar::enter(gap_ms);
         } else {
             log("  ⚠ Replay steht – Play/Pause-Taste festlegen oder Replay-Leiste aktivieren".into());
@@ -849,11 +893,20 @@ fn run(
                     // Blaue Flagge: Wiedergabe beschleunigen (Guideline erlaubt das hier).
                     // Gespeichertes Replay: einmal für alle Sichten; Live: pro Sicht, danach sofort zurück auf ×1.
                     keys::focus_acc();
-                    change_speed(plan.speed_steps.min(7), true, plan.bar_gap_ms);
-                    speed_applied = true;
-                    let t1 = acc.snapshot().realtime.current_time_ms();
-                    sleep_cancellable(Duration::from_millis(1000), c)?;
-                    let rate = (acc.snapshot().realtime.current_time_ms() - t1) / 1000.0;
+                    let mut rate = 0.0;
+                    for attempt in 0..3 {
+                        if attempt > 0 {
+                            log("  Tempo nicht übernommen – erneut über den Rand der Leiste".into());
+                        }
+                        change_speed(plan.speed_steps.min(7), true, plan.bar_gap_ms, plan.free_click_y, attempt);
+                        speed_applied = true;
+                        let t1 = acc.snapshot().realtime.current_time_ms();
+                        sleep_cancellable(Duration::from_millis(1000), c)?;
+                        rate = (acc.snapshot().realtime.current_time_ms() - t1) / 1000.0;
+                        if rate > 1.4 {
+                            break;
+                        }
+                    }
                     log(format!("  Wiedergabe-Tempo ca. ×{rate:.1}"));
                     if !use_sequence && !view.f7 {
                         keys::click_free_area(plan.free_click_y);
@@ -1035,11 +1088,7 @@ pub fn pause_replay(
         if !key.is_empty() && attempt == 0 {
             key.tap(60);
         } else if use_bar {
-            if attempt <= 1 {
-                bar::goto(bar::PAUSE, gap_ms);
-            } else {
-                bar::goto_right(bar::PAUSE, gap_ms + 40);
-            }
+            bar::select(bar::PAUSE, gap_ms, free_click_y, attempt);
             bar::enter(gap_ms);
             // Leiste wieder ausblenden
             crate::keys::click_free_area(free_click_y);

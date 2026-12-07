@@ -96,7 +96,7 @@ Bei Blauer Flagge stellt das Tool das Tempo über die Replay-Leiste ein und **im
 Bei einem aus dem Menü geladenen Replay liefert ACC keine Fahrzeugliste und nimmt keine direkten Sprung- und Fokusbefehle an. Das Tool erkennt das und arbeitet dann über die Tastatur:
 
 - **Fahrzeuge zuordnen:** in ACC auf das Auto schalten und im Tool bei der Rolle **„Fokus übernehmen“** klicken.
-- **Steuerung:** Replay-Leiste per Pfeiltasten + Enter (−5 s, +5 s, Pause, Tempo), Shift + Pfeil rechts für das nächste Auto, Shift + Pfeil hoch für das eigene Auto.
+- **Steuerung:** Replay-Leiste per Pfeiltasten + Enter (−5 s, +5 s, Pause, Tempo). Das Tool blendet die Leiste per Klick ins Bild aus und geht dann von „Play/Pause“ aus nur die nötigen Schritte (Weg über den Rand als Notlösung). Shift + Pfeil rechts schaltet zum nächsten Auto, Shift + Pfeil hoch zum eigenen.
 - Jeder Schritt lässt sich unter **Einstellungen → Replay-Steuerung** testen.
 
 Im Replay direkt auf dem Server (vor dem Verlassen der Session) funktioniert alles automatisch über die Broadcasting-API.
