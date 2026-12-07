@@ -40,6 +40,8 @@ pub struct Plan {
     pub dry_run: bool,
     /// Neuer Dateiname (ohne Endung) für die fertige Aufnahme
     pub rename_stem: Option<String>,
+    /// Unterordner im Aufnahmeordner (pro Event), in den die Datei verschoben wird
+    pub rename_folder: Option<String>,
     /// OBS-Szene, die vor der Aufnahme aktiviert wird (leer = nicht ändern)
     pub obs_scene: String,
     /// Vorlauf: Replay startet so viel früher, damit ACC laden kann (wird nicht aufgenommen)
@@ -104,10 +106,21 @@ impl Rec {
     }
 }
 
-/// Benennt die fertige Aufnahme um (OBS gibt die Datei evtl. erst kurz nach dem Stoppen frei).
-fn rename_recording(path: &str, stem: &str) -> Result<String, String> {
+/// Benennt die fertige Aufnahme um und verschiebt sie ggf. in einen Unterordner
+/// (OBS gibt die Datei evtl. erst kurz nach dem Stoppen frei). Vorhandene Dateien werden nie überschrieben.
+fn rename_recording(path: &str, folder: Option<&str>, stem: &str) -> Result<String, String> {
     let src = std::path::Path::new(path);
-    let dir = src.parent().ok_or("kein Ordner")?;
+    let base = src.parent().ok_or("kein Ordner")?;
+    let dir = match folder.filter(|f| !f.is_empty()) {
+        Some(f) => {
+            let d = base.join(f);
+            match std::fs::create_dir_all(&d) {
+                Ok(()) => d,
+                Err(_) => base.to_path_buf(),
+            }
+        }
+        None => base.to_path_buf(),
+    };
     let ext = src.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     let mut target = dir.join(format!("{stem}{ext}"));
     let mut n = 2;
@@ -211,6 +224,8 @@ pub struct Progress {
     pub prompt_answer: Option<bool>,
     /// Probelauf (keine Datei)
     pub dry_run: bool,
+    /// Grund des Abbruchs (für die Einblendung)
+    pub error: Option<String>,
 }
 
 pub struct Job {
@@ -254,7 +269,10 @@ impl Job {
                     }
                     p.lock_ok().output_path = Some(path);
                 }
-                Err(e) => log(format!("✖ Abgebrochen: {e}")),
+                Err(e) => {
+                    log(format!("✖ Abgebrochen: {e}"));
+                    p.lock_ok().error = Some(e);
+                }
             }
             let mut g = p.lock_ok();
             g.running = false;
@@ -782,15 +800,19 @@ fn run(
     }
     log(format!("{} Sicht(en) · Gesamtlänge ca. {:.0} s{}", plan.views.len(), plan.total_len_s(), if plan.dry_run { " · PROBELAUF (keine Aufnahme)" } else { "" }));
 
+    p.lock_ok().current = "Startcheck".into();
+    log("Startcheck …".into());
+    let (checks, obs_conn) = crate::preflight::run(plan, acc, true);
+    for item in &checks {
+        log(format!("  {} {}", item.symbol(), item.text));
+    }
+    if let Some(f) = crate::preflight::first_failure(&checks) {
+        return Err(format!("Startcheck: {}", f.text));
+    }
     let mut obs = if plan.dry_run {
         Rec { obs: None }
     } else {
-        log(format!("Verbinde mit OBS ({}:{}) …", plan.obs_host, plan.obs_port));
-        let mut o = Obs::connect(&plan.obs_host, plan.obs_port, &plan.obs_password)?;
-        let (active, _) = o.record_status()?;
-        if active {
-            return Err("OBS nimmt bereits auf – bitte die laufende Aufnahme zuerst beenden".into());
-        }
+        let Some(mut o) = obs_conn else { return Err("Startcheck: OBS nicht bereit".into()) };
         if !plan.obs_scene.is_empty() {
             match o.set_scene(&plan.obs_scene) {
                 Ok(()) => log(format!("OBS-Szene: {}", plan.obs_scene)),
@@ -1102,9 +1124,12 @@ fn run(
         }
         log("OBS-Aufnahme beendet".into());
         if let (Some(stem), false) = (&plan.rename_stem, path.is_empty()) {
-            match rename_recording(&path, stem) {
+            match rename_recording(&path, plan.rename_folder.as_deref(), stem) {
                 Ok(newp) => {
-                    log(format!("Datei umbenannt: {}", std::path::Path::new(&newp).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+                    let np = std::path::Path::new(&newp);
+                    let name = |p: Option<&std::path::Path>| p.and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                    let moved = np.parent() != std::path::Path::new(&path).parent();
+                    log(format!("Datei umbenannt: {}{}", if moved { format!("{}\\", name(np.parent())) } else { String::new() }, name(Some(np))));
                     path = newp;
                 }
                 Err(e) => log(format!("⚠ Umbenennen nicht möglich ({e}) – Datei bleibt unter dem OBS-Namen")),
@@ -1322,6 +1347,8 @@ mod sim {
                             "GetRecordStatus" => serde_json::json!({"outputActive": active, "outputPaused": false}),
                             "StartRecord" => { active = true; serde_json::json!({}) }
                             "StopRecord" => { active = false; serde_json::json!({"outputPath": "C:/Videos/test.mkv"}) }
+                            "GetSceneList" => serde_json::json!({"scenes": [{"sceneName": "Reports"}], "currentProgramSceneName": "Reports"}),
+                            "GetRecordDirectory" => serde_json::json!({"recordDirectory": std::env::temp_dir().to_string_lossy()}),
                             _ => serde_json::json!({}),
                         };
                         let r = serde_json::json!({"op":7,"d":{"requestType":kind,"requestId":v["d"]["requestId"],"requestStatus":{"result":true,"code":100},"responseData":data}});
@@ -1374,6 +1401,7 @@ mod sim {
             speed_steps: 0,
             dry_run: false,
             rename_stem: None,
+            rename_folder: None,
             obs_scene: String::new(),
             standings_toggle: false,
             free_click_y: 0.35,
@@ -1406,7 +1434,8 @@ mod sim {
         assert_eq!(g.output_path.as_deref(), Some("C:/Videos/test.mkv"));
         assert!(!g.log.iter().any(|l| l.contains("⚠")), "Synchronisation fehlgeschlagen");
         let calls: Vec<String> = obs_calls.lock_ok().iter().map(|c| c[4..].to_string()).collect();
-        assert_eq!(calls, ["GetRecordStatus", "StartRecord", "PauseRecord", "ResumeRecord", "StopRecord"]);
+        assert_eq!(calls, ["GetRecordStatus", "GetSceneList", "GetRecordDirectory", "StartRecord", "PauseRecord", "ResumeRecord", "StopRecord"]);
+        assert!(g.log.iter().any(|l| l.contains("✔ OBS verbunden")));
         println!("Dauer: {:.1} s", t.elapsed().as_secs_f32());
     }
 
@@ -1453,6 +1482,7 @@ mod sim {
             speed_steps: 0,
             dry_run: true,
             rename_stem: None,
+            rename_folder: None,
             obs_scene: String::new(),
             standings_toggle: false,
             free_click_y: 0.35,
@@ -1505,11 +1535,19 @@ mod sim {
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("2026-12-05 20-00-00.mkv");
         std::fs::write(&src, b"x").unwrap();
-        let out = super::rename_recording(src.to_str().unwrap(), "Report_1_S1_#44-Test_07-18").unwrap();
-        assert!(out.ends_with("Report_1_S1_#44-Test_07-18.mkv"));
+        let out = super::rename_recording(src.to_str().unwrap(), None, "Report_1_S1_Nr44-Test_07-18").unwrap();
+        assert!(out.ends_with("Report_1_S1_Nr44-Test_07-18.mkv"));
         std::fs::write(&src, b"y").unwrap();
-        let out2 = super::rename_recording(src.to_str().unwrap(), "Report_1_S1_#44-Test_07-18").unwrap();
-        assert!(out2.ends_with("Report_1_S1_#44-Test_07-18_2.mkv"));
+        let out2 = super::rename_recording(src.to_str().unwrap(), None, "Report_1_S1_Nr44-Test_07-18").unwrap();
+        assert!(out2.ends_with("Report_1_S1_Nr44-Test_07-18_2.mkv"));
+        // in den Event-Ordner, ohne die vorhandene Datei zu überschreiben
+        std::fs::write(&src, b"z").unwrap();
+        let out3 = super::rename_recording(src.to_str().unwrap(), Some("2026-12-07_Event"), "Report_1_S1_Nr44-Test_07-18").unwrap();
+        assert_eq!(std::path::Path::new(&out3), dir.join("2026-12-07_Event").join("Report_1_S1_Nr44-Test_07-18.mkv"));
+        std::fs::write(&src, b"w").unwrap();
+        let out4 = super::rename_recording(src.to_str().unwrap(), Some("2026-12-07_Event"), "Report_1_S1_Nr44-Test_07-18").unwrap();
+        assert!(out4.ends_with("Report_1_S1_Nr44-Test_07-18_2.mkv"));
+        assert_eq!(std::fs::read(&out3).unwrap(), b"z");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

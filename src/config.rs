@@ -127,6 +127,10 @@ pub struct Config {
     pub blue_speed_steps: u32,
     /// Fertige Aufnahme automatisch umbenennen
     pub rename_files: bool,
+    /// Vorlage für den Dateinamen (Platzhalter siehe naming.rs)
+    pub file_template: String,
+    /// Vorlage für den Unterordner pro Event (leer = kein Unterordner)
+    pub folder_template: String,
     /// OBS-Szene, die vor der Aufnahme aktiviert wird (leer = nicht ändern)
     pub obs_scene: String,
     /// Globales Tastenkürzel F9
@@ -243,6 +247,8 @@ impl Default for Config {
             record_mode: RecordMode::Single,
             blue_speed_steps: 1,
             rename_files: true,
+            file_template: crate::naming::DEFAULT_FILE_TEMPLATE.into(),
+            folder_template: crate::naming::DEFAULT_FOLDER_TEMPLATE.into(),
             obs_scene: String::new(),
             hotkey_f9: true,
             f9_sound: true,
@@ -330,6 +336,11 @@ mod tests {
         let c4: Config = serde_json::from_str(r#"{"record_mode": "blue", "replay_mode": "quatsch"}"#).unwrap();
         assert_eq!(c4.record_mode, RecordMode::Blue);
         assert_eq!(c4.replay_mode, ReplayMode::Auto);
+        // ältere config.json ohne Namensvorlagen bekommt die Standardvorlagen
+        let c5: Config = serde_json::from_str(r#"{"rename_files": false, "obs_port": 4444}"#).unwrap();
+        assert!(!c5.rename_files);
+        assert_eq!(c5.file_template, crate::naming::DEFAULT_FILE_TEMPLATE);
+        assert_eq!(c5.folder_template, crate::naming::DEFAULT_FOLDER_TEMPLATE);
 
         // beschädigt: Standardwerte, Sicherung, Warnung
         std::fs::write(&p, "{ kaputt").unwrap();

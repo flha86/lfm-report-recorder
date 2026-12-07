@@ -34,7 +34,8 @@ Offizielle Vorgaben: [ACC Reporting-Guideline von LFM (PDF)](https://drive.googl
 | Modi | Einzelner Vorfall · Mehrere Vorfälle · Blaue Flagge (ganze Runde, ×1–×8) |
 | F9 | globales Tastenkürzel, funktioniert auch direkt in ACC; während einer Aufnahme bricht F9 sie ab. Bestätigung per Ton und Einblendung über ACC, auch wenn eine Aufnahme ganz fertig ist |
 | Probelauf | kompletter Ablauf in ACC, ohne dass OBS aufnimmt |
-| Dateien | automatischer Dateiname, z. B. `Report_352579_S1_#44-Mustermann_07-18.mkv`, „Ordner öffnen“ |
+| Startcheck | prüft vor jeder Aufnahme ACC, ACC-Fenster, OBS, Szene, Aufnahmeordner und Speicherplatz; auch einzeln per Knopf |
+| Dateien | automatischer Dateiname aus Vorlage und Ordner pro Event, z. B. `2026-12-07_GT3-Sprint-Series_Monza\Report_352579_S1_Nr44-Mustermann_vs_Nr12-Beispiel_07-18.mkv`, „Ordner öffnen“ |
 | Prüfungen | Videolänge (max. 3 min), Report-Zähler pro Rennen, OBS-Check, Warnung solange ACC keine Replay-Zeit meldet |
 
 ## Voraussetzungen
@@ -76,7 +77,7 @@ Unter **Einstellungen → Fahrer & Kameras** eintragen. Dann wird dein Auto nach
 2. **Fahrerliste:** Session-ID und Split eingeben → **Entrylist laden** (ohne LFM: **Fahrzeugliste aus ACC-Replay laden**).
 3. **Beteiligte Fahrer:** dich und den gemeldeten Fahrer wählen, bei Bedarf Drittpartei, Cockpit oder Sicht von oben.
 4. **Zeitfenster:** Modus wählen, Replay zum Vorfall spulen, Sekunden davor/danach einstellen.
-5. **Aufnahme:** Plan und Videolänge prüfen, optional erst **Probelauf**, dann **Aufnahme starten** (oder **F9** in ACC). Erneut **F9** bricht die Aufnahme ab.
+5. **Aufnahme:** Plan und Videolänge prüfen, optional erst **Startcheck** oder **Probelauf**, dann **Aufnahme starten** (oder **F9** in ACC). Erneut **F9** bricht die Aufnahme ab.
 
 Das Tool holt ACC in den Vordergrund, zeigt die Standings, spielt jede Sicht ab dem Startpunkt ab, steuert OBS und hält das Replay am Ende an.
 Dateiname und **„Ordner öffnen“** erscheinen im Protokoll.
@@ -109,7 +110,7 @@ Gespeichert unter `%APPDATA%\LFM Report Recorder\config.json`, der Report-Zähle
 |---|---|
 | ACC Broadcasting | Host, Port, Passwörter, broadcasting.json lesen/schreiben |
 | OBS WebSocket | Verbindung, Szene für Reports, Aufnahmeordner |
-| Dateien & Tastenkürzel | automatisch umbenennen, F9 an/aus, Ton und Einblendung bei F9, Report-Zähler leeren |
+| Dateien & Tastenkürzel | automatisch umbenennen (Vorlagen für Dateiname und Event-Ordner), F9 an/aus, Ton und Einblendung bei F9, Report-Zähler leeren |
 | Fahrer & Kameras | Steam-ID, Kameras für Far Chase, Cockpit und Sicht von oben, F7-Werte (automatisch oder von Hand) |
 | Ablauf & Standings | Vorlauf, Pausen zwischen den Sichten, Dauer der Standings |
 | Replay-Steuerung | Modus (automatisch / Tastatur / API), Tastenabstand, Tests |

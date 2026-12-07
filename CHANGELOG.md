@@ -2,6 +2,14 @@
 
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
+## 0.9.0 – 07.12.2026
+- Startcheck vor jeder Aufnahme (F9 oder Knopf): ACC antwortet, ACC-Fenster läuft, OBS verbunden und nimmt nicht schon auf, gewählte OBS-Szene existiert, Aufnahmeordner existiert und hat genug Speicherplatz (mindestens 1 GB). Fehlt etwas, startet die Aufnahme nicht, die Einblendung über ACC nennt den Grund und das Protokoll zeigt alle Punkte
+- Neuer Knopf „Startcheck“ neben „Probelauf“: prüft dasselbe, ohne aufzunehmen
+- Dateiname aus einer Vorlage mit Platzhaltern (Einstellungen → Dateien & Tastenkürzel). Standard: `Report_352579_S1_Nr44-Mustermann_vs_Nr12-Beispiel_07-18`, jetzt mit beiden Beteiligten
+- Fertige Aufnahmen landen in einem Ordner pro Event im OBS-Aufnahmeordner, z. B. `2026-12-07_GT3-Sprint-Series_Monza`. Vorlage leeren schaltet das ab
+- Sichere Dateinamen: keine Leerzeichen, kein `#`, `%` oder `&`, keine doppelten Trenner, Länge begrenzt. Vorhandene Dateien werden nie überschrieben (_2, _3 …)
+- Unter „Aufnahme“ steht vorab, wie die Datei heißen wird
+
 ## 0.8.0 – 07.12.2026
 - F9 während einer Aufnahme bricht sie ab (vorher wurde F9 ignoriert)
 - Am Ende einer Aufnahme kommen Ton und Einblendung über ACC: „Aufnahme beendet“, „Aufnahme abgebrochen“ oder „Aufnahme fehlgeschlagen“. Das passiert erst, wenn alles fertig ist, also auch Tempo, Mausrad und Replay zurückgestellt sind. Abschaltbar wie bei F9

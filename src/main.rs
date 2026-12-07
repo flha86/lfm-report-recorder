@@ -8,7 +8,9 @@ mod hotkey;
 mod keys;
 mod lfm;
 mod lock;
+mod naming;
 mod obs;
+mod preflight;
 mod recorder;
 mod theme;
 
@@ -106,6 +108,9 @@ struct App {
     obs_scenes: Vec<String>,
     obs_current_scene: String,
     obs_dir: String,
+    /// Startcheck ohne Aufnahme (Knopf „Startcheck“)
+    check_rx: Option<Receiver<Vec<preflight::CheckItem>>>,
+    check_result: Option<Vec<preflight::CheckItem>>,
 
     /// Mehrere Vorfälle: Replay-Zeitpunkte (ms)
     markers: Vec<f32>,
@@ -164,6 +169,8 @@ impl App {
             obs_scenes: Vec::new(),
             obs_current_scene: String::new(),
             obs_dir: String::new(),
+            check_rx: None,
+            check_result: None,
             markers: Vec::new(),
             blue_start: None,
             blue_end: None,
@@ -414,6 +421,12 @@ impl App {
                 };
             }
         }
+        if let Some(rx) = &self.check_rx {
+            if let Ok(items) = rx.try_recv() {
+                self.check_rx = None;
+                self.check_result = Some(items);
+            }
+        }
         if let Some(rx) = &self.f9_rx {
             while rx.try_recv().is_ok() {
                 self.f9_pending += 1;
@@ -429,6 +442,8 @@ impl App {
                     ("Aufnahme abgebrochen".to_string(), false)
                 } else if g.output_path.is_some() {
                     (if g.dry_run { "Probelauf beendet" } else { "Aufnahme beendet" }.to_string(), true)
+                } else if let Some(e) = g.error.as_ref().filter(|e| e.starts_with("Startcheck")) {
+                    (format!("Nicht gestartet – {e}"), false)
                 } else {
                     ("Aufnahme fehlgeschlagen – Protokoll prüfen".to_string(), false)
                 };
@@ -501,31 +516,46 @@ impl App {
         if self.cfg.record_mode == RecordMode::Blue { 1.0 + self.cfg.blue_speed_steps.min(7) as f32 } else { 1.0 }
     }
 
-    /// Dateiname ohne Endung, z. B. Report_352579_S1_#44-Mustermann_07-18
-    fn file_stem(&self, segs: &[Segment]) -> String {
-        let mut parts = vec!["Report".to_string()];
-        if let Some(s) = self.session.as_ref().filter(|s| s.race_id != 0) {
-            parts.push(s.race_id.to_string());
-            parts.push(format!("S{}", s.split));
-        }
-        if let Some(r) = self.reported {
-            let name = self.driver(r).map(|d| if d.last_name.is_empty() { d.first_name.clone() } else { d.last_name.clone() }).unwrap_or_default();
-            parts.push(if name.is_empty() { format!("#{r}") } else { format!("#{r}-{name}") });
-        }
-        match self.cfg.record_mode {
-            RecordMode::Blue => parts.push("BlaueFlagge".into()),
-            RecordMode::Multi => parts.push(format!("{}Vorfaelle", segs.len())),
-            RecordMode::Single => {}
-        }
+    /// Angaben für Dateiname und Event-Ordner
+    fn name_info(&self, segs: &[Segment], acc: &AccState) -> naming::NameInfo {
+        let s = self.session.as_ref();
+        let drv = |rn: Option<i32>| {
+            rn.map(|r| {
+                let name = self.driver(r).map(|d| if d.last_name.is_empty() { d.first_name.clone() } else { d.last_name.clone() }).unwrap_or_default();
+                (r, name)
+            })
+        };
+        let other = if self.third_party { self.involved_other } else { self.me };
         let t = match self.cfg.record_mode {
             RecordMode::Single => segs.first().map(|s| s.start_ms + self.cfg.before_s * 1000.0),
             _ => segs.first().map(|s| s.start_ms),
         };
-        if let Some(t) = t {
-            let secs = (t / 1000.0).max(0.0) as u64;
-            parts.push(format!("{:02}-{:02}", secs / 60, secs % 60));
+        let race_date = s.map(|s| s.race_date.chars().take(10).collect::<String>()).unwrap_or_default();
+        naming::NameInfo {
+            race_id: s.map(|s| s.race_id).filter(|r| *r != 0),
+            split: s.filter(|s| s.race_id != 0).map(|s| s.split),
+            event: s.map(|s| s.event_name.clone()).unwrap_or_default(),
+            track: s.map(|s| s.track_name.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| acc.track_name.clone()),
+            date: if race_date.len() == 10 { race_date } else { naming::today() },
+            reported: drv(self.reported),
+            me: drv(self.me),
+            other: drv(other),
+            mode: self.cfg.record_mode,
+            incidents: segs.len(),
+            time_s: t.map(|t| (t / 1000.0).max(0.0) as u64),
         }
-        sanitize_file_name(&parts.join("_"))
+    }
+
+    /// Dateiname (ohne Endung) und Event-Ordner der fertigen Aufnahme
+    fn file_names(&self, segs: &[Segment], acc: &AccState) -> (String, Option<String>) {
+        let info = self.name_info(segs, acc);
+        let tpl = if self.cfg.file_template.trim().is_empty() { naming::DEFAULT_FILE_TEMPLATE } else { self.cfg.file_template.as_str() };
+        let mut stem = naming::render(tpl, &info);
+        if stem.is_empty() {
+            stem = "Report".into();
+        }
+        let folder = naming::render(&self.cfg.folder_template, &info);
+        (stem, (!folder.is_empty()).then_some(folder))
     }
 
     fn apply_session(&mut self, s: LfmSession, me: Option<i32>) {
@@ -602,8 +632,7 @@ impl App {
         self.obs_status = "Teste OBS …".into();
     }
 
-    fn start_job(&mut self, acc_state: &AccState, dry_run: bool) {
-        let Some(acc) = self.acc.clone() else { return };
+    fn build_plan(&self, acc_state: &AccState, dry_run: bool) -> Plan {
         let mut views = Vec::new();
         for (label, rn, cam) in self.planned_views() {
             let Some(idx) = resolve_car(acc_state, &self.manual_map, rn) else { continue };
@@ -614,21 +643,11 @@ impl App {
         }
         let segments = self.segments(acc_state);
         let blue = self.cfg.record_mode == RecordMode::Blue;
-        if !dry_run {
-            let s = self.session.as_ref();
-            self.pending_report = Some(ReportEntry {
-                race_id: s.filter(|s| s.race_id != 0).map(|s| s.race_id.to_string()).unwrap_or_default(),
-                split: s.map(|s| s.split).unwrap_or(0),
-                event: s.map(|s| s.event_name.clone()).unwrap_or_default(),
-                reported: self.reported.map(|r| format!("#{r} {}", self.driver_name(r))).unwrap_or_default(),
-                file: String::new(),
-                created: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-            });
-        } else {
-            self.pending_report = None;
-        }
-        let plan = Plan {
-            rename_stem: (self.cfg.rename_files && !dry_run).then(|| self.file_stem(&segments)),
+        let (stem, folder) = self.file_names(&segments, acc_state);
+        let rename = self.cfg.rename_files && !dry_run;
+        Plan {
+            rename_stem: rename.then_some(stem),
+            rename_folder: if rename { folder } else { None },
             segments,
             speed_steps: if blue { self.cfg.blue_speed_steps } else { 0 },
             dry_run,
@@ -659,10 +678,42 @@ impl App {
                 // Gespeichertes Replay: ACC meldet keine Fahrzeuge → direkte Befehle wirken nicht
                 ReplayMode::Auto => acc_state.realtime.replay_playing && acc_state.known_cars() == 0,
             },
-        };
+        }
+    }
+
+    fn start_job(&mut self, acc_state: &AccState, dry_run: bool) {
+        let Some(acc) = self.acc.clone() else { return };
+        if !dry_run {
+            let s = self.session.as_ref();
+            self.pending_report = Some(ReportEntry {
+                race_id: s.filter(|s| s.race_id != 0).map(|s| s.race_id.to_string()).unwrap_or_default(),
+                split: s.map(|s| s.split).unwrap_or(0),
+                event: s.map(|s| s.event_name.clone()).unwrap_or_default(),
+                reported: self.reported.map(|r| format!("#{r} {}", self.driver_name(r))).unwrap_or_default(),
+                file: String::new(),
+                created: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+            });
+        } else {
+            self.pending_report = None;
+        }
+        let plan = self.build_plan(acc_state, dry_run);
         self.cfg.save();
+        self.check_result = None;
         self.job = Some(Job::start(plan, acc));
         self.job_notified = false;
+    }
+
+    /// Startcheck ohne Aufnahme im Hintergrund (OBS-Verbindung kann ein paar Sekunden dauern)
+    fn run_startcheck(&mut self, acc_state: &AccState) {
+        let Some(acc) = self.acc.clone() else { return };
+        let plan = self.build_plan(acc_state, false);
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let (items, _) = preflight::run(&plan, &acc, false);
+            let _ = tx.send(items);
+        });
+        self.check_rx = Some(rx);
+        self.check_result = None;
     }
 }
 
@@ -1590,8 +1641,36 @@ impl App {
                     if outline_button(ui, "Probelauf", can).on_hover_text("Ablauf in ACC komplett durchspielen, ohne dass OBS aufnimmt").clicked() {
                         self.start_job(acc, true);
                     }
+                    let checking = self.check_rx.is_some();
+                    if outline_button(ui, "Startcheck", self.acc.is_some() && !checking)
+                        .on_hover_text("Prüft ACC, ACC-Fenster, OBS, Szene, Aufnahmeordner und Speicherplatz, ohne aufzunehmen. Läuft auch automatisch vor jeder Aufnahme.")
+                        .clicked()
+                    {
+                        self.run_startcheck(acc);
+                    }
+                    if checking {
+                        ui.spinner();
+                    }
                 }
             });
+            if !running {
+                if let Some(items) = &self.check_result {
+                    ui.add_space(2.0);
+                    theme::subhead(ui, "Startcheck");
+                    for it in items {
+                        let c = match it.level {
+                            preflight::Level::Ok => ACCENT,
+                            preflight::Level::Warn => WARN,
+                            preflight::Level::Fail => DANGER,
+                        };
+                        theme::note(ui, c, format!("{} {}", it.symbol(), it.text));
+                    }
+                }
+                if self.cfg.rename_files && !views.is_empty() {
+                    let (stem, folder) = self.file_names(&segs, acc);
+                    theme::hint(ui, format!("Dateiname: {}{stem}", folder.map(|f| format!("{f}\\")).unwrap_or_default()));
+                }
+            }
         });
 
         // -------------------------------------------------------- Protokoll
@@ -1769,7 +1848,33 @@ impl App {
 
         // -------------------------------------------------------- Dateien & Tastenkürzel
         theme::section(ui, "", "Dateien & Tastenkürzel", |ui| {
-            ui.checkbox(&mut self.cfg.rename_files, "Fertige Aufnahme automatisch umbenennen (z. B. Report_352579_S1_#44-Mustermann_07-18.mkv)");
+            ui.checkbox(&mut self.cfg.rename_files, "Fertige Aufnahme automatisch umbenennen und in einen Ordner pro Event verschieben");
+            if self.cfg.rename_files {
+                egui::Grid::new("names").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                    theme::field_label(ui, "Dateiname");
+                    ui.add(text_field(&mut self.cfg.file_template).desired_width(420.0));
+                    ui.end_row();
+                    theme::field_label(ui, "Ordner pro Event");
+                    ui.add(text_field(&mut self.cfg.folder_template).desired_width(420.0).hint_text("leer = kein Unterordner"));
+                    ui.end_row();
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if small_button(ui, "Standard").on_hover_text("Beide Vorlagen auf den Standard zurücksetzen").clicked() {
+                        self.cfg.file_template = naming::DEFAULT_FILE_TEMPLATE.into();
+                        self.cfg.folder_template = naming::DEFAULT_FOLDER_TEMPLATE.into();
+                    }
+                    let ex = naming::NameInfo::example();
+                    let tpl = if self.cfg.file_template.trim().is_empty() { naming::DEFAULT_FILE_TEMPLATE } else { self.cfg.file_template.as_str() };
+                    let folder = naming::render(&self.cfg.folder_template, &ex);
+                    ui.label(
+                        RichText::new(format!("Beispiel: {}{}.mkv", if folder.is_empty() { String::new() } else { format!("{folder}\\") }, naming::render(tpl, &ex)))
+                            .size(12.5)
+                            .color(MUTED),
+                    );
+                });
+                let list: Vec<String> = naming::PLACEHOLDERS.iter().map(|(k, d)| format!("{k} {d}")).collect();
+                theme::hint(ui, format!("Platzhalter: {}. Fehlt ein Wert (z. B. ohne LFM-Session), fällt der Platzhalter weg. Unzulässige Zeichen werden ersetzt, vorhandene Dateien nie überschrieben (_2, _3 …). Der Ordner liegt im OBS-Aufnahmeordner.", list.join(" · ")));
+            }
             ui.checkbox(&mut self.cfg.hotkey_f9, "Globales Tastenkürzel F9 (auch direkt in ACC)");
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.cfg.f9_sound, "Bestätigungston bei F9 und am Ende einer Aufnahme");
@@ -2174,18 +2279,6 @@ struct ObsInfo {
     scenes: Vec<String>,
     current: String,
     dir: String,
-}
-
-/// Entfernt Zeichen, die in Windows-Dateinamen nicht erlaubt sind.
-fn sanitize_file_name(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            ' ' => '-',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect()
 }
 
 /// Öffnet den Explorer mit markierter Datei.
