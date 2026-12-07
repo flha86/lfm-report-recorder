@@ -13,7 +13,7 @@ mod recorder;
 mod theme;
 
 use acc::{AccClient, AccConfig, AccState};
-use config::{Config, split_cam};
+use config::{Config, RecordMode, ReplayMode, split_cam};
 use eframe::egui::{self, FontId, RichText};
 use theme::{ACCENT, MUTED, TEXT, DANGER, WARN, Pulse};
 use lfm::{LfmDriver, LfmSession};
@@ -189,7 +189,7 @@ impl App {
             app.cockpit_views = true;
             app.session = Some(sess);
             if let Ok(m) = std::env::var("LFMRR_MODE") {
-                app.cfg.record_mode = m;
+                app.cfg.record_mode = RecordMode::from(m);
                 app.markers = vec![312_400.0, 845_900.0, 1_402_100.0];
                 app.blue_start = Some(1_200_000.0);
                 app.blue_end = Some(1_302_500.0);
@@ -200,7 +200,7 @@ impl App {
             app.job = Some(Job {
                 progress: Arc::new(std::sync::Mutex::new(recorder::Progress {
                     running: true,
-                    prompt: Some("Freie Kamera (F7) für die Sicht von oben einstellen:\n\n1. In ACC F7 drücken\n2. Mit gehaltener linker Maustaste nach unten schauen\n3. Mit den Pfeiltasten die Höhe einstellen\n\nDas Replay ist angehalten. Mit OK setzt das Tool die Aufnahme fort.".into()),
+                    prompt: Some(recorder::F7_PROMPT.into()),
                     ..Default::default()
                 })),
                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -445,8 +445,8 @@ impl App {
     /// Aufzunehmende Ausschnitte je nach Modus
     fn segments(&self, acc: &AccState) -> Vec<Segment> {
         let (b, a) = (self.cfg.before_s * 1000.0, self.cfg.after_s * 1000.0);
-        match self.cfg.record_mode.as_str() {
-            "multi" => {
+        match self.cfg.record_mode {
+            RecordMode::Multi => {
                 let mut m = self.markers.clone();
                 m.sort_by(|x, y| x.partial_cmp(y).unwrap());
                 // Überlappende oder sehr dicht folgende Vorfälle zu einem Ausschnitt zusammenfassen
@@ -464,7 +464,7 @@ impl App {
                 }
                 out
             }
-            "blue" => match (self.blue_start, self.blue_end) {
+            RecordMode::Blue => match (self.blue_start, self.blue_end) {
                 (Some(s), Some(e)) if e > s => vec![Segment { start_ms: s, end_ms: e, label: "Blaue Flagge".into() }],
                 _ => Vec::new(),
             },
@@ -477,7 +477,7 @@ impl App {
 
     /// Wiedergabe-Faktor: ACC erhöht pro „Speed >“ um ×1 (×1 … ×8)
     fn speed_factor(&self) -> f32 {
-        if self.cfg.record_mode == "blue" { 1.0 + self.cfg.blue_speed_steps.min(7) as f32 } else { 1.0 }
+        if self.cfg.record_mode == RecordMode::Blue { 1.0 + self.cfg.blue_speed_steps.min(7) as f32 } else { 1.0 }
     }
 
     /// Dateiname ohne Endung, z. B. Report_352579_S1_#44-Mustermann_07-18
@@ -491,13 +491,13 @@ impl App {
             let name = self.driver(r).map(|d| if d.last_name.is_empty() { d.first_name.clone() } else { d.last_name.clone() }).unwrap_or_default();
             parts.push(if name.is_empty() { format!("#{r}") } else { format!("#{r}-{name}") });
         }
-        match self.cfg.record_mode.as_str() {
-            "blue" => parts.push("BlaueFlagge".into()),
-            "multi" => parts.push(format!("{}Vorfaelle", segs.len())),
-            _ => {}
+        match self.cfg.record_mode {
+            RecordMode::Blue => parts.push("BlaueFlagge".into()),
+            RecordMode::Multi => parts.push(format!("{}Vorfaelle", segs.len())),
+            RecordMode::Single => {}
         }
-        let t = match self.cfg.record_mode.as_str() {
-            "single" | "" => segs.first().map(|s| s.start_ms + self.cfg.before_s * 1000.0),
+        let t = match self.cfg.record_mode {
+            RecordMode::Single => segs.first().map(|s| s.start_ms + self.cfg.before_s * 1000.0),
             _ => segs.first().map(|s| s.start_ms),
         };
         if let Some(t) = t {
@@ -592,7 +592,7 @@ impl App {
             views.push(View { label, car_index: idx, camera_set: set, camera: c, is_own, f7 });
         }
         let segments = self.segments(acc_state);
-        let blue = self.cfg.record_mode == "blue";
+        let blue = self.cfg.record_mode == RecordMode::Blue;
         if !dry_run {
             let s = self.session.as_ref();
             self.pending_report = Some(ReportEntry {
@@ -631,11 +631,11 @@ impl App {
             key_play_pause: self.cfg.key_play_pause.clone(),
             use_bar: self.cfg.use_replay_bar,
             bar_gap_ms: self.cfg.bar_gap_ms,
-            keyboard_only: match self.cfg.replay_mode.as_str() {
-                "keys" => true,
-                "api" => false,
+            keyboard_only: match self.cfg.replay_mode {
+                ReplayMode::Keys => true,
+                ReplayMode::Api => false,
                 // Gespeichertes Replay: ACC meldet keine Fahrzeuge → direkte Befehle wirken nicht
-                _ => acc_state.realtime.replay_playing && acc_state.known_cars() == 0,
+                ReplayMode::Auto => acc_state.realtime.replay_playing && acc_state.known_cars() == 0,
             },
         };
         self.cfg.save();
@@ -1280,10 +1280,10 @@ impl App {
         theme::section(ui, "3", "Zeitfenster", |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                for (key, text) in [("single", "Einzelner Vorfall"), ("multi", "Mehrere Vorfälle"), ("blue", "Blaue Flagge")] {
+                for (key, text) in [(RecordMode::Single, "Einzelner Vorfall"), (RecordMode::Multi, "Mehrere Vorfälle"), (RecordMode::Blue, "Blaue Flagge")] {
                     let sel = self.cfg.record_mode == key;
                     if ui.add_enabled(!running, egui::Button::new(RichText::new(text).color(if sel { theme::BG } else { TEXT })).fill(if sel { ACCENT } else { theme::FIELD })).clicked() {
-                        self.cfg.record_mode = key.into();
+                        self.cfg.record_mode = key;
                         self.cfg.save();
                     }
                 }
@@ -1308,7 +1308,7 @@ impl App {
                         });
                     });
                 ui.add_space(12.0);
-                if self.cfg.record_mode != "blue" {
+                if self.cfg.record_mode != RecordMode::Blue {
                     ui.vertical(|ui| {
                         theme::field_label(ui, "Sekunden davor");
                         ui.add(egui::DragValue::new(&mut self.cfg.before_s).range(1.0..=120.0).speed(0.5).suffix(" s"));
@@ -1334,8 +1334,8 @@ impl App {
             if from_key && running {
                 self.f9_feedback("Aufnahme läuft – F9 ignoriert".into(), false, true);
             }
-            match self.cfg.record_mode.as_str() {
-                "multi" => {
+            match self.cfg.record_mode {
+                RecordMode::Multi => {
                     ui.horizontal_wrapped(|ui| {
                         if outline_button(ui, "+ Vorfall markieren (F9)", time_ok && !running).clicked() {
                             f9 += 1;
@@ -1377,7 +1377,7 @@ impl App {
                         theme::hint(ui, "Replay zu jedem Vorfall spulen und mit F9 (auch direkt in ACC) markieren. Alle Vorfälle landen nacheinander in einem Video – für wiederholtes Fehlverhalten.");
                     }
                 }
-                "blue" => {
+                RecordMode::Blue => {
                     ui.horizontal_wrapped(|ui| {
                         if outline_button(ui, "Rundenstart setzen", time_ok && !running).clicked() {
                             self.blue_start = Some(now_ms);
@@ -1447,7 +1447,7 @@ impl App {
         // -------------------------------------------------------- 4 Plan
         let views = self.planned_views();
         let segs = self.segments(acc);
-        let blue = self.cfg.record_mode == "blue";
+        let blue = self.cfg.record_mode == RecordMode::Blue;
         let clip = segs.iter().map(|s| (s.end_ms - s.start_ms) / 1000.0).sum::<f32>() / self.speed_factor();
         let total = clip * views.len() as f32 + if views.is_empty() { 0.0 } else { self.cfg.standings_tab_s };
         let missing: Vec<String> = views
@@ -1939,18 +1939,18 @@ impl App {
                 theme::field_label(ui, "Modus");
                 ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_id_salt("replay_mode")
-                        .selected_text(match self.cfg.replay_mode.as_str() {
-                            "keys" => "Nur Tastatur",
-                            "api" => "Nur direkte ACC-Befehle",
-                            _ => "Automatisch",
+                        .selected_text(match self.cfg.replay_mode {
+                            ReplayMode::Keys => "Nur Tastatur",
+                            ReplayMode::Api => "Nur direkte ACC-Befehle",
+                            ReplayMode::Auto => "Automatisch",
                         })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.cfg.replay_mode, "auto".to_string(), "Automatisch")
+                            ui.selectable_value(&mut self.cfg.replay_mode, ReplayMode::Auto, "Automatisch")
                                 .on_hover_text("Gespeichertes Replay (keine Fahrzeugliste von ACC) → Tastatur, sonst direkte Befehle");
-                            ui.selectable_value(&mut self.cfg.replay_mode, "keys".to_string(), "Nur Tastatur");
-                            ui.selectable_value(&mut self.cfg.replay_mode, "api".to_string(), "Nur direkte ACC-Befehle");
+                            ui.selectable_value(&mut self.cfg.replay_mode, ReplayMode::Keys, "Nur Tastatur");
+                            ui.selectable_value(&mut self.cfg.replay_mode, ReplayMode::Api, "Nur direkte ACC-Befehle");
                         });
-                    if self.cfg.replay_mode == "auto" && acc.connected {
+                    if self.cfg.replay_mode == ReplayMode::Auto && acc.connected {
                         let detected = acc.realtime.replay_playing && acc.known_cars() == 0;
                         ui.label(RichText::new(if detected { "→ gespeichertes Replay: Tastatur" } else { "→ Session: direkte Befehle" }).size(13.0).color(MUTED));
                     }

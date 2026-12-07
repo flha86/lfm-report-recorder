@@ -56,7 +56,7 @@ Datei `Dokumente\Assetto Corsa Competizione\Config\broadcasting.json`:
 }
 ```
 
-Das geht auch im Tool: **Einstellungen → ACC Broadcasting → „broadcasting.json schreiben“** (legt ein Backup an). ACC danach neu starten.
+Das geht auch im Tool: **Einstellungen → ACC Broadcasting → „broadcasting.json schreiben“** (sichert die ursprüngliche Datei einmalig als `broadcasting.json.bak`). ACC danach neu starten.
 
 ### 2. OBS WebSocket
 In OBS: **Werkzeuge → WebSocket-Server-Einstellungen → WebSocket-Server aktivieren** (Standardport 4455).
