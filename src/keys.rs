@@ -46,6 +46,11 @@ mod imp {
         found
     }
 
+    /// Läuft ein ACC-Fenster?
+    pub fn acc_window_found() -> bool {
+        !find_acc().is_null()
+    }
+
     pub fn focus_acc() -> bool {
         unsafe {
             let found = find_acc();
@@ -253,6 +258,9 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    pub fn acc_window_found() -> bool {
+        true
+    }
     pub fn focus_acc() -> bool {
         false
     }
