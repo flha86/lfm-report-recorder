@@ -1,5 +1,73 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Letzter Fehler beim Laden/Speichern von Einstellungen oder Report-Zähler (wird in der Oberfläche angezeigt)
+static WARNING: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn warning() -> Option<String> {
+    WARNING.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub fn clear_warning() {
+    *WARNING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn set_warning(msg: String) {
+    *WARNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+}
+
+/// Liest eine JSON-Datei. Fehlt sie, gibt es die Standardwerte. Ist sie unlesbar oder beschädigt,
+/// wird sie als `*.defekt` gesichert (damit sie beim nächsten Speichern nicht verloren geht)
+/// und eine Warnung gesetzt.
+fn load_json<T: serde::de::DeserializeOwned + Default>(path: Option<PathBuf>) -> T {
+    let Some(p) = path else { return T::default() };
+    let text = match std::fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return T::default(),
+        Err(e) => {
+            set_warning(format!("{} konnte nicht gelesen werden: {e}", p.display()));
+            return T::default();
+        }
+    };
+    match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            let backup = p.with_extension("json.defekt");
+            let saved = std::fs::copy(&p, &backup).is_ok();
+            set_warning(format!(
+                "{} ist beschädigt ({e}) – Standardwerte geladen.{}",
+                p.display(),
+                if saved { format!(" Die alte Datei liegt unter {}.", backup.display()) } else { String::new() }
+            ));
+            T::default()
+        }
+    }
+}
+
+/// Schreibt erst in eine temporäre Datei und ersetzt dann das Original, damit ein Abbruch
+/// mitten im Schreiben keine halbe Datei hinterlässt.
+fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path)
+}
+
+fn save_json<T: Serialize + ?Sized>(path: Option<PathBuf>, value: &T) {
+    let Some(p) = path else {
+        set_warning("Einstellungsordner (%APPDATA%) nicht gefunden – nichts gespeichert".into());
+        return;
+    };
+    let result = serde_json::to_string_pretty(value)
+        .map_err(|e| e.to_string())
+        .and_then(|s| write_atomic(&p, s.as_bytes()).map_err(|e| e.to_string()));
+    if let Err(e) = result {
+        set_warning(format!("{} konnte nicht gespeichert werden: {e}", p.display()));
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -120,19 +188,11 @@ fn path() -> Option<PathBuf> {
 
 impl Config {
     pub fn load() -> Config {
-        path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        load_json(path())
     }
 
     pub fn save(&self) {
-        if let Some(p) = path() {
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
-            let _ = std::fs::write(p, serde_json::to_string_pretty(self).unwrap());
-        }
+        save_json(path(), self)
     }
 }
 
@@ -162,17 +222,45 @@ pub struct ReportEntry {
 }
 
 pub fn load_history() -> Vec<ReportEntry> {
-    history_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    load_json(history_path())
 }
 
 pub fn save_history(h: &[ReportEntry]) {
-    if let Some(p) = history_path() {
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(p, serde_json::to_string_pretty(h).unwrap());
+    save_json(history_path(), h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_file_is_backed_up_and_atomic_write_works() {
+        let dir = std::env::temp_dir().join(format!("lfmrr_cfg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.json");
+
+        // fehlt: Standardwerte, keine Warnung
+        clear_warning();
+        let c: Config = load_json(Some(p.clone()));
+        assert_eq!(c.obs_port, 4455);
+        assert!(warning().is_none());
+
+        // gespeichert und wieder gelesen
+        let mut c = Config::default();
+        c.obs_port = 1234;
+        save_json(Some(p.clone()), &c);
+        let c2: Config = load_json(Some(p.clone()));
+        assert_eq!(c2.obs_port, 1234);
+        assert!(!dir.join("config.json.tmp").exists());
+
+        // beschädigt: Standardwerte, Sicherung, Warnung
+        std::fs::write(&p, "{ kaputt").unwrap();
+        let c3: Config = load_json(Some(p.clone()));
+        assert_eq!(c3.obs_port, 4455);
+        assert_eq!(std::fs::read_to_string(dir.join("config.json.defekt")).unwrap(), "{ kaputt");
+        assert!(warning().unwrap().contains("beschädigt"));
+        clear_warning();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

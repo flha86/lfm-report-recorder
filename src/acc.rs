@@ -9,6 +9,7 @@ use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use crate::lock::LockExt;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -152,7 +153,7 @@ impl AccClient {
     }
 
     pub fn disconnect(&self) {
-        let id = self.state.lock().unwrap().connection_id;
+        let id = self.state.lock_ok().connection_id;
         let mut b = Vec::new();
         b.push(UNREGISTER_COMMAND_APPLICATION);
         b.extend_from_slice(&id.to_le_bytes());
@@ -168,7 +169,7 @@ impl AccClient {
     }
 
     fn connection_id(&self) -> Result<i32, String> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.lock_ok();
         if !s.connected {
             return Err("Nicht mit ACC verbunden".into());
         }
@@ -223,7 +224,7 @@ impl AccClient {
     }
 
     pub fn snapshot(&self) -> AccState {
-        self.state.lock().unwrap().clone()
+        self.state.lock_ok().clone()
     }
 
     fn receive_loop(self: Arc<Self>) {
@@ -232,13 +233,13 @@ impl AccClient {
         let mut last_entry_request = Instant::now() - Duration::from_secs(10);
         while !self.stop.load(Ordering::SeqCst) {
             // Solange keine Verbindung besteht, Registrierung alle 2 s wiederholen (ACC evtl. noch nicht gestartet)
-            if !self.state.lock().unwrap().connected && last_register.elapsed() > Duration::from_secs(2) {
+            if !self.state.lock_ok().connected && last_register.elapsed() > Duration::from_secs(2) {
                 let _ = self.send(&self.register_packet);
                 last_register = Instant::now();
             }
             match self.socket.recv(&mut buf) {
                 Ok(n) => {
-                    let mut st = self.state.lock().unwrap();
+                    let mut st = self.state.lock_ok();
                     st.last_packet = Some(Instant::now());
                     let was_connected = st.connected;
                     let need_entry_list = match handle_packet(&buf[..n], &mut st) {
@@ -275,7 +276,7 @@ impl AccClient {
                         || e.kind() == std::io::ErrorKind::TimedOut => {}
                 Err(e) => {
                     // Unter Windows liefert recv bei ICMP "port unreachable" einen Fehler (ACC nicht offen)
-                    let mut st = self.state.lock().unwrap();
+                    let mut st = self.state.lock_ok();
                     if !st.connected {
                         st.error = Some(format!("Keine Antwort von ACC ({e})"));
                     }
@@ -284,7 +285,7 @@ impl AccClient {
                 }
             }
             // Verbindung als getrennt betrachten, wenn länger nichts kam
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock_ok();
             if st.connected {
                 if let Some(t) = st.last_packet {
                     if t.elapsed() > Duration::from_secs(5) {
