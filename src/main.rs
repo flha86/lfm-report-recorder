@@ -1866,7 +1866,7 @@ impl App {
                     .clicked()
                 {
                     self.run_replay_test("Standings nach Leiste", move |_| {
-                        recorder::bar::goto(recorder::bar::PAUSE, gap);
+                        recorder::bar::goto(recorder::bar::PAUSE, gap, click_y);
                         recorder::bar::enter(gap);
                         std::thread::sleep(Duration::from_millis(400));
                         recorder::bar::enter(gap);
@@ -1979,17 +1979,18 @@ impl App {
 
             theme::subhead(ui, "Leiste testen");
             let gap = self.cfg.bar_gap_ms;
+            let click_y = self.cfg.free_click_y;
             ui.horizontal_wrapped(|ui| {
                 if ui.button("−5 Seconds").pulse().clicked() {
                     self.run_replay_test("Leiste −5 s", move |_| {
-                        recorder::bar::goto(recorder::bar::MINUS5, gap);
+                        recorder::bar::goto(recorder::bar::MINUS5, gap, click_y);
                         recorder::bar::enter(gap);
                         "Pfeile + Enter gesendet".into()
                     });
                 }
                 if ui.button("Pause/Play").pulse().clicked() {
                     self.run_replay_test("Leiste Pause", move |_| {
-                        recorder::bar::goto(recorder::bar::PAUSE, gap);
+                        recorder::bar::goto(recorder::bar::PAUSE, gap, click_y);
                         recorder::bar::enter(gap);
                         "Pfeile + Enter gesendet".into()
                     });
