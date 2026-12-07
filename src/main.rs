@@ -1811,6 +1811,8 @@ impl App {
                             keys::click_free_area(click_y);
                             std::thread::sleep(Duration::from_millis(300));
                             recorder::setup_f7_camera(px, yaw, ms, wheel, click_y);
+                            // Kameratempo gleich wieder zurück, sonst wird es bei jedem Test schneller
+                            keys::wheel_in_free_area(click_y, -wheel);
                             "F7 + Maus + Pfeil runter gesendet – passt die Höhe?".into()
                         });
                     }

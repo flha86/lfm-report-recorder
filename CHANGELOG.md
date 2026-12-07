@@ -3,7 +3,7 @@
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
 ## 0.7.0 – 07.12.2026
-- F7-Kamera: Vor dem Hochfahren dreht das Tool das Mausrad nach oben (Standard 2 Rasten), damit die Kamera schneller fährt. Einstellbar unter „Tempo: Mausrad hoch“
+- F7-Kamera: Vor dem Hochfahren dreht das Tool das Mausrad nach oben (Standard 2 Rasten), damit die Kamera schneller fährt. Einstellbar unter „Tempo: Mausrad hoch“. Nach der F7-Sicht dreht es das Mausrad genauso weit zurück, damit der nächste Report aus demselben Replay wieder mit dem alten Tempo startet (auch nach dem Test-Knopf und bei Abbruch)
 
 ## 0.6.2 – 07.12.2026
 - Klick ins Bild: Der Mauszeiger bleibt danach in der Bildmitte stehen statt sofort zurückzuspringen. ACC wertet den Klick erst etwas später aus und hat ihn sonst an der alten Mausposition ausgeführt

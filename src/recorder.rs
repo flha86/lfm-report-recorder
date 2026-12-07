@@ -590,6 +590,12 @@ pub fn setup_f7_camera(mouse_px: i32, yaw_px: i32, back_ms: u64, wheel: i32, fre
     keys::click_free_area(free_click_y);
 }
 
+/// Dreht das Mausrad so viele Rasten nach unten, wie `setup_f7_camera` nach oben gedreht hat.
+fn restore_f7_wheel(plan: &Plan) {
+    keys::wheel_in_free_area(plan.free_click_y, -plan.f7_wheel);
+    thread::sleep(Duration::from_millis(150));
+}
+
 /// Text des Hinweisfensters für die von Hand eingestellte F7-Kamera
 pub const F7_PROMPT: &str = "Freie Kamera (F7) für die Sicht von oben einstellen:\n\n\
      1. In ACC F7 drücken\n\
@@ -744,6 +750,8 @@ fn run(
         Rec { obs: Some(o) }
     };
     let mut speed_applied = false;
+    // F7-Kamera per Mausrad schneller gestellt: nach der Sicht wieder zurückdrehen
+    let mut f7_wheel_raised = false;
 
     if plan.focus_acc || plan.use_bar {
         if keys::focus_acc() {
@@ -927,6 +935,7 @@ fn run(
                 }
                 if view.f7 {
                     setup_f7_camera(plan.f7_mouse_px, plan.f7_yaw_px, plan.f7_back_ms, plan.f7_wheel, plan.free_click_y);
+                    f7_wheel_raised = plan.f7_wheel > 0;
                     log("  F7-Kamera von oben eingerichtet".into());
                 } else if use_sequence && cam.is_some() {
                     // Jetzt erst die Kamera der Sicht setzen (z. B. Helicam, Cockpit)
@@ -1014,6 +1023,12 @@ fn run(
                     can_pause = false;
                 }
             }
+            if f7_wheel_raised && !last {
+                // Noch in der F7-Kamera: Kameratempo zurückdrehen (nach der letzten Sicht erst nach dem Stoppen)
+                restore_f7_wheel(plan);
+                f7_wheel_raised = false;
+                log("  F7-Kameratempo zurückgestellt".into());
+            }
             if reset_now {
                 reset_speed(acc, plan);
                 speed_applied = false;
@@ -1052,6 +1067,12 @@ fn run(
     }
     // Replay nach der Aufnahme anhalten (gespeichertes Replay über Tastatur/Leiste;
     // in einer Live-Session endet das Instant Replay von selbst)
+    if f7_wheel_raised {
+        // F7-Kameratempo zurück, solange die F7-Kamera noch aktiv ist (vor dem Kamerawechsel für die Leiste),
+        // damit der nächste Report aus demselben Replay wieder mit dem alten Tempo startet
+        restore_f7_wheel(plan);
+        log("F7-Kameratempo zurückgestellt".into());
+    }
     if speed_applied {
         // Tempo muss vor dem Verlassen des Replays wieder auf ×1 stehen
         reset_speed(acc, plan);
