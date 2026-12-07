@@ -133,16 +133,49 @@ fn reset_speed(acc: &AccClient, plan: &Plan) {
         let _ = acc.change_focus(None, Some((plan.nav_camera.0.as_str(), plan.nav_camera.1.as_str())));
         thread::sleep(Duration::from_millis(400));
     }
-    // Immer 8× „Speed <“: zu viele Drücke schaden nicht (×1 ist das Minimum), und so passt es auch,
-    // wenn das Tempo beim Einstellen doppelt übernommen wurde. Läuft das Replay danach noch
-    // schneller als ×1, war die Auswahl falsch: dann über den Rand erneut versuchen.
+    // ACC hat auch Stufen unter ×1 (×0,5 … ×0,125), blindes Mehrfachdrücken landet dort.
+    // Deshalb „Speed <“ einzeln drücken und nach jedem Druck das Tempo über die Replay-Zeit messen,
+    // bis es bei ×1 steht. Ändert der erste Druck nichts, war die Auswahl falsch: anderer Weg zur Leiste.
+    let gap = plan.bar_gap_ms;
+    let y = plan.free_click_y;
     for attempt in 0..3 {
-        change_speed(8, false, plan.bar_gap_ms, plan.free_click_y, attempt);
-        keys::click_free_area(plan.free_click_y);
-        thread::sleep(Duration::from_millis(300));
-        if replay_rate(acc) < 1.4 {
+        let mut rate = replay_rate(acc);
+        if rate < 0.05 {
+            // Replay steht, Tempo nicht messbar: genau so oft zurück, wie hochgestellt wurde
+            change_speed(plan.speed_steps.min(7), false, gap, y, attempt);
+            keys::click_free_area(y);
+            return;
+        }
+        if (0.8..1.3).contains(&rate) {
             break;
         }
+        let faster = rate < 0.8;
+        bar::select(if faster { bar::SPEED_UP } else { bar::SPEED_DOWN }, gap, y, attempt);
+        let mut wrong_button = false;
+        for i in 0..8 {
+            let before = rate;
+            bar::enter(gap);
+            thread::sleep(Duration::from_millis(200));
+            rate = replay_rate(acc);
+            // Messung schwankt etwas: bei hohem Tempo mindestens 0,5 Unterschied, darunter 30 %
+            let min_change = if before >= 1.5 { 0.5 } else { 0.3 * before };
+            if i == 0 && (rate - before).abs() < min_change {
+                wrong_button = true;
+                break;
+            }
+            if (0.8..1.3).contains(&rate) || (faster && rate >= 1.3) || (!faster && rate < 0.8) {
+                break;
+            }
+        }
+        keys::click_free_area(y);
+        thread::sleep(Duration::from_millis(300));
+        if wrong_button {
+            continue;
+        }
+        if (0.8..1.3).contains(&rate) {
+            break;
+        }
+        // Übers Ziel hinaus: nächster Durchlauf korrigiert in die andere Richtung
     }
 }
 
@@ -592,6 +625,10 @@ pub fn setup_f7_camera(mouse_px: i32, yaw_px: i32, back_ms: u64, wheel: i32, fre
 
 /// Dreht das Mausrad so viele Rasten nach unten, wie `setup_f7_camera` nach oben gedreht hat.
 fn restore_f7_wheel(plan: &Plan) {
+    // Erst ein echter Klick ins Bild: holt ACC sicher in den Vordergrund (nach dem Stoppen der
+    // Aufnahme ist das nicht garantiert) und blendet die Replay-Leiste aus, die sonst das Rad abfangen kann.
+    keys::click_free_area(plan.free_click_y);
+    thread::sleep(Duration::from_millis(300));
     keys::wheel_in_free_area(plan.free_click_y, -plan.f7_wheel);
     thread::sleep(Duration::from_millis(150));
 }

@@ -2,6 +2,10 @@
 
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
+## 0.7.2 – 07.12.2026
+- Blaue Flagge: Das Tempo wird nach der Aufnahme schrittweise zurückgestellt und nach jedem Druck gemessen, bis es bei ×1 steht. Vorher landete es durch zu viele Klicks bei ×0,125
+- F7-Kamera: Vor dem Zurückdrehen des Mausrads klickt das Tool ins Bild, damit ACC sicher im Vordergrund ist und die Replay-Leiste das Rad nicht abfängt
+
 ## 0.7.1 – 07.12.2026
 - F7-Kamera: neue Standardwerte für eine neue Einstellungsdatei: Pfeil runter 6000 ms, Mausrad hoch 6 Rasten (Maus nach unten 4000 px und Drehung 650 px wie bisher). Bestehende Einstellungen bleiben unverändert
 
