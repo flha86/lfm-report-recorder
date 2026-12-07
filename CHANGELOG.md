@@ -2,6 +2,10 @@
 
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
+## 0.10.0 – 07.12.2026
+- Namensfeld hinter „Fokus übernehmen“ für jeden Beteiligten. Mit LFM-Entrylist wird der Name beim Wählen des Fahrers übernommen und lässt sich über das Pfeilmenü aus der Entrylist wählen, sonst von Hand eintippen
+- Dateiname nutzt diese Namen: mit LFM-Entrylist Startnummer und Name (`Nr44-Max-Mustermann`), ohne Entrylist nur der Name (`Max-Mustermann`)
+
 ## 0.9.0 – 07.12.2026
 - Startcheck vor jeder Aufnahme (F9 oder Knopf): ACC antwortet, ACC-Fenster läuft, OBS verbunden und nimmt nicht schon auf, gewählte OBS-Szene existiert, Aufnahmeordner existiert und hat genug Speicherplatz (mindestens 1 GB). Fehlt etwas, startet die Aufnahme nicht, die Einblendung über ACC nennt den Grund und das Protokoll zeigt alle Punkte
 - Neuer Knopf „Startcheck“ neben „Probelauf“: prüft dasselbe, ohne aufzunehmen

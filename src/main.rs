@@ -99,6 +99,9 @@ struct App {
     reported: Option<i32>,
     third_party: bool,
     involved_other: Option<i32>,
+    /// Fahrernamen für den Dateinamen: [ich, gemeldet, zweiter Beteiligter]
+    /// (mit LFM aus der Entrylist gewählt, sonst von Hand eingegeben)
+    names: [String; 3],
     extra: Vec<(i32, Role)>,
     cockpit_views: bool,
     top_view: bool,
@@ -161,6 +164,7 @@ impl App {
             reported: None,
             third_party: false,
             involved_other: None,
+            names: Default::default(),
             extra: Vec::new(),
             cockpit_views: false,
             top_view: false,
@@ -519,7 +523,13 @@ impl App {
     /// Angaben für Dateiname und Event-Ordner
     fn name_info(&self, segs: &[Segment], acc: &AccState) -> naming::NameInfo {
         let s = self.session.as_ref();
-        let drv = |rn: Option<i32>| {
+        let lfm = s.is_some_and(|s| s.race_id != 0);
+        let typed = |k: usize| Some(self.names[k].trim().to_string()).filter(|n| !n.is_empty());
+        let drv = |rn: Option<i32>, k: usize| -> Option<(i32, String)> {
+            // Eingetragener Name: mit LFM-Entrylist samt Startnummer, ohne nur der Name
+            if let Some(n) = typed(k) {
+                return Some((if lfm { rn.filter(|r| *r > 0).unwrap_or(0) } else { 0 }, n));
+            }
             rn.map(|r| {
                 // LFM: Nachname · Fahrzeugliste aus ACC: Nachname des ersten Fahrers aus „Vorname Nachname / …“
                 let name = self
@@ -533,10 +543,11 @@ impl App {
                         }
                     })
                     .unwrap_or_default();
-                (r, name)
+                // Ohne LFM-Entrylist nur der Name, ohne Autonummer
+                if !lfm && r > 0 && !name.is_empty() { (0, name) } else { (r, name) }
             })
         };
-        let other = if self.third_party { self.involved_other } else { self.me };
+        let other = if self.third_party { (self.involved_other, 2) } else { (self.me, 0) };
         let t = match self.cfg.record_mode {
             RecordMode::Single => segs.first().map(|s| s.start_ms + self.cfg.before_s * 1000.0),
             _ => segs.first().map(|s| s.start_ms),
@@ -549,9 +560,9 @@ impl App {
             event: s.filter(|s| s.race_id != 0).map(|s| s.event_name.clone()).unwrap_or_default(),
             track: s.map(|s| s.track_name.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| acc.track_name.clone()),
             date: if race_date.len() == 10 { race_date } else { naming::today() },
-            reported: drv(self.reported),
-            me: drv(self.me),
-            other: drv(other),
+            reported: drv(self.reported, 1),
+            me: drv(self.me, 0),
+            other: drv(other.0, other.1),
             mode: self.cfg.record_mode,
             incidents: segs.len(),
             time_s: t.map(|t| (t / 1000.0).max(0.0) as u64),
@@ -575,6 +586,7 @@ impl App {
         self.me = me;
         self.reported = None;
         self.involved_other = None;
+        self.names = Default::default();
         self.extra = s.drivers.iter().map(|d| (d.race_number, Role::None)).collect();
         self.session = Some(s);
     }
@@ -701,7 +713,11 @@ impl App {
                 race_id: s.filter(|s| s.race_id != 0).map(|s| s.race_id.to_string()).unwrap_or_default(),
                 split: s.map(|s| s.split).unwrap_or(0),
                 event: s.map(|s| s.event_name.clone()).unwrap_or_default(),
-                reported: self.reported.map(|r| format!("#{r} {}", self.driver_name(r))).unwrap_or_default(),
+                reported: match (self.reported, self.names[1].trim()) {
+                    (Some(r), n) if !n.is_empty() && r > 0 => format!("#{r} {n}"),
+                    (_, n) if !n.is_empty() => n.to_string(),
+                    (r, _) => r.map(|r| format!("#{r} {}", self.driver_name(r))).unwrap_or_default(),
+                },
                 file: String::new(),
                 created: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
             });
@@ -886,6 +902,36 @@ fn driver_combo(
                     }
                 }
                 ui.selectable_value(value, Some(d.race_number), label);
+            }
+        });
+}
+
+/// „Vorname Nachname“ eines Fahrers
+fn full_name(d: &LfmDriver) -> String {
+    format!("{} {}", d.first_name.trim(), d.last_name.trim()).trim().to_string()
+}
+
+/// Namensfeld hinter „Fokus übernehmen“: frei eintippen, mit LFM-Entrylist zusätzlich aus der Liste wählen
+/// (die Auswahl setzt auch das Auto)
+fn name_field(ui: &mut egui::Ui, id: &str, name: &mut String, slot: &mut Option<i32>, drivers: &[LfmDriver]) {
+    ui.add(text_field(name).hint_text("Fahrername").desired_width(170.0))
+        .on_hover_text("Name für den Dateinamen. Mit LFM-Entrylist: Startnummer und Name, ohne: nur der Name");
+    if drivers.is_empty() {
+        return;
+    }
+    egui::ComboBox::from_id_salt(format!("{id}_name"))
+        .width(24.0)
+        .selected_text("")
+        .show_ui(ui, |ui| {
+            let mut list: Vec<&LfmDriver> = drivers.iter().filter(|d| d.race_number > 0).collect();
+            // Fahrer des gewählten Autos zuerst (Teams mit mehreren Fahrern)
+            list.sort_by_key(|d| (Some(d.race_number) != *slot, d.race_number));
+            for d in list {
+                let n = full_name(d);
+                if ui.selectable_label(*name == n && *slot == Some(d.race_number), format!("#{} {n}", d.race_number)).clicked() {
+                    *name = n;
+                    *slot = Some(d.race_number);
+                }
             }
         });
 }
@@ -1296,23 +1342,31 @@ impl App {
                 theme::hint(ui, "Fahrer aus der Liste wählen oder – bei gespeicherten Replays – in ACC auf das Auto schalten und „Fokus übernehmen“ klicken.");
             }
             {
-                let App { me, reported, involved_other, third_party, session, manual_map, extra, .. } = self;
-                let row = |ui: &mut egui::Ui, label: &str, id: &str, slot: &mut Option<i32>, ex: [Option<i32>; 2],
+                let App { me, reported, involved_other, third_party, session, manual_map, extra, names, .. } = self;
+                let [name_me, name_rep, name_other] = names;
+                let row = |ui: &mut egui::Ui, label: &str, id: &str, slot: &mut Option<i32>, name: &mut String, ex: [Option<i32>; 2],
                            session: &mut Option<LfmSession>, map: &mut HashMap<i32, u16>, extra: &mut Vec<(i32, Role)>| {
                     theme::field_label(ui, label);
+                    let before = *slot;
                     ui.horizontal_wrapped(|ui| {
-                        let w = (ui.available_width() - 260.0).clamp(200.0, 420.0);
+                        let w = (ui.available_width() - 520.0).clamp(200.0, 420.0);
                         driver_combo(ui, id, slot, &drivers, acc, map, &ex, w);
                         if ui.add_enabled(can_focus, egui::Button::new(&focus_btn_text)).on_hover_text(focus_tip).clicked() {
                             take_focus(slot, acc, session, map, extra);
                         }
+                        let lfm = session.as_ref().is_some_and(|s| s.race_id != 0);
+                        name_field(ui, id, name, slot, if lfm { &drivers } else { &[] });
                     });
+                    // Mit LFM-Entrylist: Name des gewählten Fahrers übernehmen
+                    if *slot != before && session.as_ref().is_some_and(|s| s.race_id != 0) {
+                        *name = slot.and_then(|rn| drivers.iter().find(|d| d.race_number == rn)).map(full_name).unwrap_or_default();
+                    }
                 };
-                row(ui, "Ich (meldender Fahrer)", "me", me, [*reported, *involved_other], session, manual_map, extra);
-                row(ui, "Gemeldeter Fahrer (Verursacher)", "reported", reported, [*me, *involved_other], session, manual_map, extra);
+                row(ui, "Ich (meldender Fahrer)", "me", me, name_me, [*reported, *involved_other], session, manual_map, extra);
+                row(ui, "Gemeldeter Fahrer (Verursacher)", "reported", reported, name_rep, [*me, *involved_other], session, manual_map, extra);
                 ui.checkbox(third_party, "Ich bin Drittpartei (nicht direkt beteiligt)");
                 if *third_party {
-                    row(ui, "Zweiter direkt Beteiligter", "other", involved_other, [*me, *reported], session, manual_map, extra);
+                    row(ui, "Zweiter direkt Beteiligter", "other", involved_other, name_other, [*me, *reported], session, manual_map, extra);
                 }
             }
             let drivers = self.session.as_ref().map(|s| s.drivers.clone()).unwrap_or_default();
