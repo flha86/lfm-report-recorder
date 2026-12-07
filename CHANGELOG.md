@@ -9,6 +9,7 @@ Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kl
 - Fertige Aufnahmen landen in einem Ordner pro Event im OBS-Aufnahmeordner, z. B. `2026-12-07_GT3-Sprint-Series_Monza`. Vorlage leeren schaltet das ab
 - Sichere Dateinamen: keine Leerzeichen, kein `#`, `%` oder `&`, keine doppelten Trenner, Länge begrenzt. Vorhandene Dateien werden nie überschrieben (_2, _3 …)
 - Unter „Aufnahme“ steht vorab, wie die Datei heißen wird
+- Ohne LFM-Entrylist: Ordner `Datum_Strecke` (Datum in Ortszeit), Fahrername aus der ACC-Fahrzeugliste, nur per „Fokus übernehmen“ zugeordnete Autos heißen `Auto4` (ACC-Index)
 
 ## 0.8.0 – 07.12.2026
 - F9 während einer Aufnahme bricht sie ab (vorher wurde F9 ignoriert)

@@ -521,7 +521,18 @@ impl App {
         let s = self.session.as_ref();
         let drv = |rn: Option<i32>| {
             rn.map(|r| {
-                let name = self.driver(r).map(|d| if d.last_name.is_empty() { d.first_name.clone() } else { d.last_name.clone() }).unwrap_or_default();
+                // LFM: Nachname · Fahrzeugliste aus ACC: Nachname des ersten Fahrers aus „Vorname Nachname / …“
+                let name = self
+                    .driver(r)
+                    .map(|d| {
+                        if !d.last_name.is_empty() {
+                            d.last_name.clone()
+                        } else {
+                            let first = d.first_name.split(" / ").next().unwrap_or("");
+                            first.split_whitespace().last().unwrap_or("").to_string()
+                        }
+                    })
+                    .unwrap_or_default();
                 (r, name)
             })
         };
@@ -534,7 +545,8 @@ impl App {
         naming::NameInfo {
             race_id: s.map(|s| s.race_id).filter(|r| *r != 0),
             split: s.filter(|s| s.race_id != 0).map(|s| s.split),
-            event: s.map(|s| s.event_name.clone()).unwrap_or_default(),
+            // Ohne LFM ist der Event-Name nur ein internes Kürzel („ACC-Replay“, „ACC-Fokus“)
+            event: s.filter(|s| s.race_id != 0).map(|s| s.event_name.clone()).unwrap_or_default(),
             track: s.map(|s| s.track_name.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| acc.track_name.clone()),
             date: if race_date.len() == 10 { race_date } else { naming::today() },
             reported: drv(self.reported),

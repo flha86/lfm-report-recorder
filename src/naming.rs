@@ -62,6 +62,8 @@ impl NameInfo {
 
 fn driver(d: &Option<(i32, String)>) -> String {
     match d {
+        // Ohne Startnummer (nur über „Fokus übernehmen“ zugeordnet): ACC-Fahrzeugindex = -Nummer - 1
+        Some((rn, _)) if *rn < 0 => format!("Auto{}", -rn - 1),
         Some((rn, name)) if !name.trim().is_empty() => format!("Nr{rn}-{}", name.trim()),
         Some((rn, _)) => format!("Nr{rn}"),
         None => String::new(),
@@ -163,7 +165,17 @@ pub fn sanitize(s: &str) -> String {
     out
 }
 
+/// Heutiges Datum (Ortszeit) als JJJJ-MM-TT – Ersatz, wenn LFM kein Renndatum liefert
+#[cfg(windows)]
+pub fn today() -> String {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut t) };
+    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+}
+
 /// Heutiges Datum (UTC) als JJJJ-MM-TT – Ersatz, wenn LFM kein Renndatum liefert
+#[cfg(not(windows))]
 pub fn today() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let (y, m, d) = civil_from_days((secs / 86_400) as i64);
@@ -199,6 +211,9 @@ mod tests {
         let i = NameInfo { reported: Some((7, String::new())), time_s: Some(65), mode: RecordMode::Blue, ..Default::default() };
         assert_eq!(render(DEFAULT_FILE_TEMPLATE, &i), "Report_Nr7_BlaueFlagge_01-05");
         assert_eq!(render(DEFAULT_FOLDER_TEMPLATE, &NameInfo::default()), "");
+        // nur über „Fokus übernehmen“ zugeordnet: keine Startnummer, ACC-Index 4
+        let f = NameInfo { reported: Some((-5, "Fahrzeug ACC-Index 4".into())), other: Some((-1, String::new())), ..Default::default() };
+        assert_eq!(render("{beteiligte}", &f), "Auto4_vs_Auto0");
         let m = NameInfo { mode: RecordMode::Multi, incidents: 3, ..Default::default() };
         assert_eq!(render("{modus}", &m), "3Vorfaelle");
     }
