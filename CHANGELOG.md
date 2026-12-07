@@ -2,6 +2,9 @@
 
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
+## 0.6.1 – 07.12.2026
+- Klick ins Bild: Das Tool holt ACC nach vorn, bewegt den Mauszeiger als echte Mausbewegung in die Mitte und klickt erst, wenn er dort steht. Vorher landete der Klick teils dort, wo die Maus zuletzt war (z. B. über dem Tool oder dem Standings-HUD)
+
 ## 0.6.0 – 07.12.2026
 - Replay-Leiste: Das Tool zählt nicht mehr jedes Mal vom Rand der Leiste aus, sondern startet bei „Play/Pause“ (Klick ins Bild, dann 1 bis 4 Tastendrücke statt bis zu 20). Klappt das nicht, nimmt es wie bisher den Weg über den Rand
 - Blaue Flagge: Das Tempo wird nach dem Einstellen und nach dem Zurückstellen auf ×1 geprüft und bei Bedarf über den Rand der Leiste wiederholt
