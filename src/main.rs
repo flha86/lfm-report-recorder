@@ -7,6 +7,7 @@ mod config;
 mod hotkey;
 mod keys;
 mod lfm;
+mod lock;
 mod obs;
 mod recorder;
 mod theme;
@@ -22,6 +23,7 @@ use config::ReportEntry;
 use std::sync::mpsc::{Receiver, channel};
 use std::collections::HashMap;
 use std::sync::Arc;
+use lock::LockExt;
 use std::time::{Duration, Instant};
 
 const MAX_VIDEO_S: f32 = 180.0;
@@ -416,7 +418,7 @@ impl App {
         }
         // Fertige Aufnahme in den Report-Zähler übernehmen
         if let (Some(j), true) = (&self.job, self.pending_report.is_some()) {
-            let g = j.progress.lock().unwrap();
+            let g = j.progress.lock_ok();
             if !g.running {
                 let done = g.output_path.clone();
                 drop(g);
@@ -535,7 +537,7 @@ impl App {
     fn run_replay_test(&self, name: &'static str, action: impl FnOnce(&AccClient) -> String + Send + 'static) {
         let Some(acc) = self.acc.clone() else { return };
         let out = self.test_result.clone();
-        *out.lock().unwrap() = format!("{name}: läuft …");
+        *out.lock_ok() = format!("{name}: läuft …");
         std::thread::spawn(move || {
             keys::focus_acc();
             std::thread::sleep(Duration::from_millis(400));
@@ -543,7 +545,7 @@ impl App {
             let msg = action(&acc);
             std::thread::sleep(Duration::from_millis(800));
             let after = acc.snapshot().realtime;
-            *out.lock().unwrap() = format!(
+            *out.lock_ok() = format!(
                 "{name}: {msg}\nZeit {} → {}  ·  Fokus {} → {}  ·  Replay-Zeit {:.0} ms / Session-Zeit {:.0} ms",
                 fmt_time(before.current_time_ms()),
                 fmt_time(after.current_time_ms()),
@@ -954,6 +956,15 @@ impl eframe::App for App {
                         self.test_obs();
                     }
                 });
+                if let Some(w) = config::warning() {
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        theme::note(ui, WARN, format!("⚠ {w}"));
+                        if small_button(ui, "OK").clicked() {
+                            config::clear_warning();
+                        }
+                    });
+                }
             });
 
         self.prompt_window(ctx);
@@ -1052,7 +1063,7 @@ impl App {
     fn prompt_window(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.job else { return };
         let progress = job.progress.clone();
-        let text = progress.lock().unwrap().prompt.clone();
+        let text = progress.lock_ok().prompt.clone();
         let Some(text) = text else { return };
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("lfmrr_prompt"),
@@ -1072,16 +1083,16 @@ impl App {
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             if theme::primary_button(ui, "OK – weiter", true).clicked() {
-                                progress.lock().unwrap().prompt_answer = Some(true);
+                                progress.lock_ok().prompt_answer = Some(true);
                             }
                             if ui.button("Abbrechen").pulse().clicked() {
-                                progress.lock().unwrap().prompt_answer = Some(false);
+                                progress.lock_ok().prompt_answer = Some(false);
                             }
                         });
                     });
                 if ctx.input(|i| i.viewport().close_requested()) {
                     // Schließen über das X: wie Abbrechen
-                    progress.lock().unwrap().prompt_answer = Some(false);
+                    progress.lock_ok().prompt_answer = Some(false);
                 }
             },
         );
@@ -1157,7 +1168,7 @@ fn guideline_ui(ui: &mut egui::Ui) {
 
 impl App {
     fn record_ui(&mut self, ui: &mut egui::Ui, acc: &AccState) {
-        let running = self.job.as_ref().map(|j| j.progress.lock().unwrap().running).unwrap_or(false);
+        let running = self.job.as_ref().map(|j| j.progress.lock_ok().running).unwrap_or(false);
 
         // -------------------------------------------------------- 1 Fahrerliste
         theme::section(ui, "1", "Fahrerliste", |ui| {
@@ -1524,7 +1535,7 @@ impl App {
                         }
                     }
                     if let Some(j) = &self.job {
-                        let g = j.progress.lock().unwrap();
+                        let g = j.progress.lock_ok();
                         ui.spinner();
                         if j.cancel.load(std::sync::atomic::Ordering::SeqCst) {
                             ui.label(RichText::new("Wird abgebrochen … OBS wird beendet, Replay angehalten").color(WARN));
@@ -1557,7 +1568,7 @@ impl App {
 
         // -------------------------------------------------------- Protokoll
         if let Some(j) = &self.job {
-            let g = j.progress.lock().unwrap();
+            let g = j.progress.lock_ok();
             theme::section(ui, "", "Protokoll", |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if small_button(ui, "Protokoll kopieren").clicked() {
@@ -1908,7 +1919,7 @@ impl App {
     }
 
     fn test_result_ui(&self, ui: &mut egui::Ui) {
-        let r = self.test_result.lock().unwrap().clone();
+        let r = self.test_result.lock_ok().clone();
         if !r.is_empty() {
             egui::Frame::new()
                 .fill(theme::BG_DEEP)

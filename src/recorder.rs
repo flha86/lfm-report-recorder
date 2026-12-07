@@ -2,6 +2,7 @@
 
 use crate::acc::AccClient;
 use crate::keys;
+use crate::lock::LockExt;
 use crate::obs::Obs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -180,10 +181,21 @@ impl Job {
         let (p, c) = (progress.clone(), cancel.clone());
         thread::spawn(move || {
             let log = |msg: String| {
-                let mut g = p.lock().unwrap();
+                let mut g = p.lock_ok();
                 g.log.push(msg);
             };
-            let result = run(&plan, &acc, &p, &c, &log);
+            // Ein Absturz im Ablauf darf die Oberfläche nicht auf „läuft“ hängen lassen
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&plan, &acc, &p, &c, &log)))
+                .unwrap_or_else(|e| {
+                    let msg = e
+                        .downcast_ref::<&str>()
+                        .map(|s| s.to_string())
+                        .or_else(|| e.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "unbekannter Fehler".into());
+                    log(format!("✖ Interner Fehler im Ablauf: {msg}"));
+                    recover_after_panic(&plan, &log);
+                    Err("interner Fehler".into())
+                });
             match result {
                 Ok(path) => {
                     if plan.dry_run {
@@ -191,15 +203,40 @@ impl Job {
                     } else {
                         log(format!("✔ Fertig. Datei: {}", if path.is_empty() { "(siehe OBS)" } else { &path }));
                     }
-                    p.lock().unwrap().output_path = Some(path);
+                    p.lock_ok().output_path = Some(path);
                 }
                 Err(e) => log(format!("✖ Abgebrochen: {e}")),
             }
-            let mut g = p.lock().unwrap();
+            let mut g = p.lock_ok();
             g.running = false;
             g.current.clear();
         });
         Job { progress, cancel }
+    }
+}
+
+/// Aufräumen nach einem Absturz im Ablauf: gehaltene Tasten loslassen und eine laufende
+/// OBS-Aufnahme beenden (vor dem Start wurde geprüft, dass OBS nicht aufnimmt – sie ist also unsere).
+fn recover_after_panic(plan: &Plan, log: &dyn Fn(String)) {
+    keys::key_up(keys::SCAN_TAB);
+    keys::key_up(keys::SCAN_DOWN);
+    keys::left_up_restore(None);
+    if plan.dry_run {
+        return;
+    }
+    match Obs::connect(&plan.obs_host, plan.obs_port, &plan.obs_password) {
+        Ok(mut o) => {
+            if let Ok((true, paused)) = o.record_status() {
+                if paused {
+                    let _ = o.resume_record();
+                }
+                match o.stop_record() {
+                    Ok(path) => log(format!("OBS-Aufnahme beendet (unvollständig): {path}")),
+                    Err(e) => log(format!("⚠ OBS-Aufnahme konnte nicht beendet werden: {e} – bitte in OBS stoppen")),
+                }
+            }
+        }
+        Err(e) => log(format!("⚠ OBS nicht erreichbar ({e}) – Aufnahme ggf. in OBS stoppen")),
     }
 }
 
@@ -500,7 +537,7 @@ pub fn setup_f7_camera(mouse_px: i32, yaw_px: i32, back_ms: u64, free_click_y: f
 /// Zeigt ein Hinweisfenster (über die Oberfläche) und wartet auf OK. Abbrechen beendet die Aufnahme.
 fn ask_user(p: &Mutex<Progress>, c: &AtomicBool, text: &str) -> Result<(), String> {
     {
-        let mut g = p.lock().unwrap();
+        let mut g = p.lock_ok();
         g.prompt = Some(text.to_string());
         g.prompt_answer = None;
     }
@@ -508,14 +545,14 @@ fn ask_user(p: &Mutex<Progress>, c: &AtomicBool, text: &str) -> Result<(), Strin
         if c.load(Ordering::SeqCst) {
             break Err("vom Benutzer abgebrochen".to_string());
         }
-        let answer = p.lock().unwrap().prompt_answer;
+        let answer = p.lock_ok().prompt_answer;
         match answer {
             Some(true) => break Ok(()),
             Some(false) => break Err("vom Benutzer abgebrochen".to_string()),
             None => thread::sleep(Duration::from_millis(50)),
         }
     };
-    let mut g = p.lock().unwrap();
+    let mut g = p.lock_ok();
     g.prompt = None;
     g.prompt_answer = None;
     result
@@ -685,7 +722,7 @@ fn run(
             step += 1;
             check_cancel(c)?;
             {
-                let mut g = p.lock().unwrap();
+                let mut g = p.lock_ok();
                 g.step = step;
                 g.steps = total_steps;
                 g.current = if plan.segments.len() > 1 { format!("Vorfall {} · {}", si + 1, view.label) } else { view.label.clone() };
@@ -865,12 +902,14 @@ fn run(
                 } else {
                     keys::key_down(keys::SCAN_TAB);
                 }
-                let shown = wait_replay_time(acc, start_ms, Duration::from_secs_f32(plan.standings_tab_s + 3.0), c)?;
+                // Ergebnis erst nach dem Loslassen auswerten: bei Abbruch darf TAB nicht gedrückt bleiben
+                let shown = wait_replay_time(acc, start_ms, Duration::from_secs_f32(plan.standings_tab_s + 3.0), c);
                 if plan.standings_toggle {
                     keys::tap(keys::SCAN_TAB);
                 } else {
                     keys::key_up(keys::SCAN_TAB);
                 }
+                let shown = shown?;
                 if !shown {
                     log("  ⚠ Replay-Zeit lief während der Standings nicht weiter".into());
                 }
@@ -952,10 +991,10 @@ fn run(
     if result.is_err() && recording {
         // Bei Fehler/Abbruch Aufnahme sauber beenden
         let _ = obs.resume_record();
-        if let Ok(path) = obs.stop_record() {
-            if !plan.dry_run {
-                log(format!("OBS-Aufnahme beendet (unvollständig): {path}"));
-            }
+        match obs.stop_record() {
+            Ok(path) if !plan.dry_run => log(format!("OBS-Aufnahme beendet (unvollständig): {path}")),
+            Ok(_) => {}
+            Err(e) => log(format!("⚠ OBS-Aufnahme konnte nicht beendet werden ({e}) – bitte in OBS stoppen")),
         }
     }
     // Replay nach der Aufnahme anhalten (gespeichertes Replay über Tastatur/Leiste;
@@ -1150,7 +1189,7 @@ mod sim {
                     Some(1) => ws.send(Message::Text(r#"{"op":2,"d":{"negotiatedRpcVersion":1}}"#.into())).unwrap(),
                     Some(6) => {
                         let kind = v["d"]["requestType"].as_str().unwrap().to_string();
-                        log.lock().unwrap().push(format!("{:.1} {kind}", 0.0));
+                        log.lock_ok().push(format!("{:.1} {kind}", 0.0));
                         let data = match kind.as_str() {
                             "GetRecordStatus" => serde_json::json!({"outputActive": active, "outputPaused": false}),
                             "StartRecord" => { active = true; serde_json::json!({}) }
@@ -1227,17 +1266,17 @@ mod sim {
         };
         let job = Job::start(plan, acc.clone());
         let t = Instant::now();
-        while job.progress.lock().unwrap().running {
+        while job.progress.lock_ok().running {
             assert!(t.elapsed() < Duration::from_secs(20), "Timeout");
             thread::sleep(Duration::from_millis(50));
         }
-        let g = job.progress.lock().unwrap();
+        let g = job.progress.lock_ok();
         for l in &g.log {
             println!("{l}");
         }
         assert_eq!(g.output_path.as_deref(), Some("C:/Videos/test.mkv"));
         assert!(!g.log.iter().any(|l| l.contains("⚠")), "Synchronisation fehlgeschlagen");
-        let calls: Vec<String> = obs_calls.lock().unwrap().iter().map(|c| c[4..].to_string()).collect();
+        let calls: Vec<String> = obs_calls.lock_ok().iter().map(|c| c[4..].to_string()).collect();
         assert_eq!(calls, ["GetRecordStatus", "StartRecord", "PauseRecord", "ResumeRecord", "StopRecord"]);
         println!("Dauer: {:.1} s", t.elapsed().as_secs_f32());
     }
@@ -1305,11 +1344,11 @@ mod sim {
         };
         let job = Job::start(plan, acc.clone());
         let t = Instant::now();
-        while job.progress.lock().unwrap().running {
+        while job.progress.lock_ok().running {
             assert!(t.elapsed() < Duration::from_secs(40), "Timeout");
             thread::sleep(Duration::from_millis(50));
         }
-        let g = job.progress.lock().unwrap();
+        let g = job.progress.lock_ok();
         for l in &g.log {
             println!("{l}");
         }
@@ -1317,7 +1356,7 @@ mod sim {
         assert_eq!(g.steps, 4);
         assert!(g.log.iter().any(|l| l.contains("Probelauf fertig")));
         assert!(!g.log.iter().any(|l| l.contains("⚠")), "Synchronisation fehlgeschlagen");
-        let calls: Vec<String> = obs_calls.lock().unwrap().iter().map(|c| c[4..].to_string()).collect();
+        let calls: Vec<String> = obs_calls.lock_ok().iter().map(|c| c[4..].to_string()).collect();
         assert!(calls.is_empty(), "Probelauf darf OBS nicht ansprechen: {calls:?}");
         println!("Dauer: {:.1} s", t.elapsed().as_secs_f32());
     }

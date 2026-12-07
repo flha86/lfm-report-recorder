@@ -2,6 +2,13 @@
 
 Versionsschema x.y.z: große Erweiterungen oder Designänderungen erhöhen x, kleine Funktionsänderungen y, Fehlerbehebungen z.
 
+## 0.5.1 – 07.12.2026
+- Abbruch während der Standings: TAB bleibt nicht mehr gedrückt
+- Interner Fehler während der Aufnahme: Das Tool hängt nicht mehr auf „Aufnahme läuft“, lässt gehaltene Tasten los und beendet die OBS-Aufnahme
+- Beschädigte Einstellungen oder Report-Zähler werden nicht mehr still durch Standardwerte ersetzt: Die alte Datei wird als .defekt gesichert und oben in der App gemeldet
+- Einstellungen werden sicher gespeichert (erst in eine temporäre Datei), Speicherfehler werden angezeigt
+- Kann OBS die Aufnahme bei einem Abbruch nicht beenden, steht das jetzt im Protokoll
+
 ## 0.5.0 – 05.12.2026
 - Reiter Guideline: Link zur offiziellen ACC Reporting-Guideline von LFM (PDF) und zur LFM-FAQ zu Reports
 
