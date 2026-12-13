@@ -1,5 +1,5 @@
-//! Startcheck: prüft vor einer Aufnahme alles, was einen Durchlauf sonst wertlos machen würde
-//! (ACC erreichbar, ACC-Fenster da, OBS bereit, richtige Szene, Aufnahmeordner und Speicherplatz).
+//! Start check: before a recording, checks everything that would otherwise make a run worthless
+//! (ACC reachable, ACC window present, OBS ready, correct scene, recording folder and disk space).
 
 use crate::acc::AccClient;
 use crate::keys;
@@ -10,9 +10,9 @@ use std::time::Duration;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Level {
     Ok,
-    /// Hinweis, Aufnahme geht trotzdem
+    /// Note, recording works anyway
     Warn,
-    /// Aufnahme wird nicht gestartet
+    /// Recording is not started
     Fail,
 }
 
@@ -41,17 +41,17 @@ impl CheckItem {
     }
 }
 
-/// Erstes Problem, das den Start verhindert
+/// First problem that prevents the start
 pub fn first_failure(items: &[CheckItem]) -> Option<&CheckItem> {
     items.iter().find(|i| i.level == Level::Fail)
 }
 
-/// Mindestens frei auf dem Aufnahme-Laufwerk (Bytes)
+/// Minimum free space on the recording drive (bytes)
 const MIN_FREE: u64 = 1 << 30;
-/// Großzügige Schätzung für die Datenrate einer Aufnahme (Bytes/s, ≈ 40 Mbit/s)
+/// Generous estimate of a recording's data rate (bytes/s, ≈ 40 Mbit/s)
 const BYTES_PER_S: u64 = 5_000_000;
 
-/// Wie viel Platz die Aufnahme ungefähr braucht (mit Reserve)
+/// Roughly how much space the recording needs (with a reserve)
 pub fn needed_bytes(plan: &Plan) -> u64 {
     let secs = plan.total_len_s().max(0.0) as u64 + (plan.preroll_s.max(0.0) as u64) * plan.views.len() as u64;
     MIN_FREE.max(secs * BYTES_PER_S * 2)
@@ -65,38 +65,38 @@ fn obs_is_local(host: &str) -> bool {
     matches!(host.trim().to_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]" | "")
 }
 
-/// Führt alle Prüfungen aus. Ist `keep_obs` gesetzt und OBS bereit, wird die Verbindung zurückgegeben,
-/// damit die Aufnahme sie weiter nutzen kann.
+/// Runs all checks. If `keep_obs` is set and OBS is ready, the connection is returned
+/// so the recording can keep using it.
 pub fn run(plan: &Plan, acc: &AccClient, keep_obs: bool) -> (Vec<CheckItem>, Option<Obs>) {
     let mut items = Vec::new();
 
-    // ACC: verbunden und sendet gerade Daten
+    // ACC: connected and currently sending data
     let st = acc.snapshot();
     let fresh = st.last_packet.map(|t| t.elapsed() < Duration::from_secs(3)).unwrap_or(false);
     if !st.connected || !fresh {
-        items.push(CheckItem::fail("ACC antwortet nicht – läuft ACC und ist ein Replay geöffnet?"));
+        items.push(CheckItem::fail("ACC is not responding – is ACC running with a replay open?"));
     } else if st.readonly {
-        items.push(CheckItem::fail("ACC-Verbindung ist nur lesend – commandPassword in den Einstellungen prüfen"));
+        items.push(CheckItem::fail("ACC connection is read-only – check commandPassword in the settings"));
     } else if st.realtime.replay_playing {
-        items.push(CheckItem::ok(format!("ACC verbunden · Replay{}", if plan.keyboard_only { " (gespeichert, Steuerung per Tastatur)" } else { "" })));
+        items.push(CheckItem::ok(format!("ACC connected · replay{}", if plan.keyboard_only { " (saved, keyboard control)" } else { "" })));
     } else if plan.keyboard_only {
-        items.push(CheckItem::fail("ACC zeigt kein Replay – gespeichertes Replay in ACC öffnen"));
+        items.push(CheckItem::fail("ACC is not showing a replay – open the saved replay in ACC"));
     } else {
-        items.push(CheckItem::ok("ACC verbunden · Live-Session (Instant Replay)"));
+        items.push(CheckItem::ok("ACC connected · live session (instant replay)"));
     }
 
-    // ACC-Fenster: für Tasten, Maus und Replay-Leiste nötig
+    // ACC window: needed for keys, mouse and the replay bar
     let needs_window = plan.keyboard_only || plan.use_bar || plan.views.iter().any(|v| v.f7) || plan.standings_tab_s > 0.0;
     if keys::acc_window_found() {
-        items.push(CheckItem::ok("ACC-Fenster gefunden"));
+        items.push(CheckItem::ok("ACC window found"));
     } else if needs_window {
-        items.push(CheckItem::fail("ACC-Fenster nicht gefunden – ACC muss laufen (Tasten und Replay-Leiste gehen an das Fenster)"));
+        items.push(CheckItem::fail("ACC window not found – ACC must be running (keys and the replay bar go to the window)"));
     } else {
-        items.push(CheckItem::warn("ACC-Fenster nicht gefunden"));
+        items.push(CheckItem::warn("ACC window not found"));
     }
 
     if plan.dry_run {
-        items.push(CheckItem::ok("Probelauf – OBS wird nicht benötigt"));
+        items.push(CheckItem::ok("Dry run – OBS is not needed"));
         return (items, None);
     }
 
@@ -109,44 +109,44 @@ pub fn run(plan: &Plan, acc: &AccClient, keep_obs: bool) -> (Vec<CheckItem>, Opt
         }
     };
     match obs.record_status() {
-        Ok((true, _)) => items.push(CheckItem::fail("OBS nimmt bereits auf – laufende Aufnahme zuerst beenden")),
-        Ok(_) => items.push(CheckItem::ok("OBS verbunden · bereit zur Aufnahme")),
-        Err(e) => items.push(CheckItem::fail(format!("OBS-Status nicht lesbar: {e}"))),
+        Ok((true, _)) => items.push(CheckItem::fail("OBS is already recording – stop the running recording first")),
+        Ok(_) => items.push(CheckItem::ok("OBS connected · ready to record")),
+        Err(e) => items.push(CheckItem::fail(format!("Cannot read the OBS status: {e}"))),
     }
     let (scenes, current, dir) = obs.info().unwrap_or_default();
     if plan.obs_scene.is_empty() {
         if current.is_empty() {
-            items.push(CheckItem::ok("OBS-Szene wird nicht geändert"));
+            items.push(CheckItem::ok("OBS scene will not be changed"));
         } else {
-            items.push(CheckItem::ok(format!("OBS-Szene „{current}“ (wird nicht geändert)")));
+            items.push(CheckItem::ok(format!("OBS scene \"{current}\" (will not be changed)")));
         }
     } else if scenes.is_empty() || scenes.contains(&plan.obs_scene) {
-        items.push(CheckItem::ok(format!("OBS-Szene „{}“{}", plan.obs_scene, if current == plan.obs_scene { " ist aktiv" } else { " wird aktiviert" })));
+        items.push(CheckItem::ok(format!("OBS scene \"{}\"{}", plan.obs_scene, if current == plan.obs_scene { " is active" } else { " will be activated" })));
     } else {
         items.push(CheckItem::fail(format!(
-            "OBS-Szene „{}“ gibt es nicht (vorhanden: {}) – in den Einstellungen neu wählen",
+            "OBS scene \"{}\" does not exist (available: {}) – select it again in the settings",
             plan.obs_scene,
             scenes.join(", ")
         )));
     }
 
-    // Aufnahmeordner und Speicherplatz (nur prüfbar, wenn OBS auf diesem Rechner läuft)
+    // Recording folder and disk space (only checkable if OBS runs on this computer)
     if dir.is_empty() {
-        items.push(CheckItem::warn("OBS meldet keinen Aufnahmeordner"));
+        items.push(CheckItem::warn("OBS reports no recording folder"));
     } else if !obs_is_local(&plan.obs_host) {
-        items.push(CheckItem::ok(format!("Aufnahmeordner {dir} (OBS auf anderem Rechner – nicht geprüft)")));
+        items.push(CheckItem::ok(format!("Recording folder {dir} (OBS on another computer – not checked)")));
     } else if !std::path::Path::new(&dir).is_dir() {
-        items.push(CheckItem::fail(format!("Aufnahmeordner {dir} existiert nicht – in OBS unter Einstellungen → Ausgabe prüfen")));
+        items.push(CheckItem::fail(format!("Recording folder {dir} does not exist – check it in OBS under Settings → Output")));
     } else {
         let need = needed_bytes(plan);
         match free_bytes(&dir) {
             Some(free) if free < need => items.push(CheckItem::fail(format!(
-                "Zu wenig Speicherplatz in {dir}: {} frei, mindestens {} nötig",
+                "Not enough disk space in {dir}: {} free, at least {} needed",
                 gb(free),
                 gb(need)
             ))),
-            Some(free) => items.push(CheckItem::ok(format!("Aufnahmeordner {dir} · {} frei", gb(free)))),
-            None => items.push(CheckItem::ok(format!("Aufnahmeordner {dir}"))),
+            Some(free) => items.push(CheckItem::ok(format!("Recording folder {dir} · {} free", gb(free)))),
+            None => items.push(CheckItem::ok(format!("Recording folder {dir}"))),
         }
     }
 
@@ -154,7 +154,7 @@ pub fn run(plan: &Plan, acc: &AccClient, keep_obs: bool) -> (Vec<CheckItem>, Opt
     (items, (keep_obs && ready).then_some(obs))
 }
 
-/// Freier Speicher für den aktuellen Benutzer auf dem Laufwerk des Ordners
+/// Free space for the current user on the folder's drive
 #[cfg(windows)]
 fn free_bytes(dir: &str) -> Option<u64> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;

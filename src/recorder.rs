@@ -1,4 +1,4 @@
-//! Ablaufsteuerung: Replay in ACC abspielen, Sichten wechseln und OBS steuern.
+//! Sequence control: play the replay in ACC, switch views and control OBS.
 
 use crate::acc::AccClient;
 use crate::keys;
@@ -15,13 +15,13 @@ pub struct View {
     pub car_index: u16,
     pub camera_set: String,
     pub camera: String,
-    /// Eigenes Fahrzeug (ACC: Shift+Pfeil hoch springt direkt dorthin)
+    /// Own car (ACC: Shift+arrow up jumps straight to it)
     pub is_own: bool,
-    /// Freie Kamera (F7) von oben statt einer ACC-Kamera
+    /// Free camera (F7) from above instead of an ACC camera
     pub f7: bool,
 }
 
-/// Ein aufzunehmender Ausschnitt (Replay-Zeit in ms)
+/// A clip to record (replay time in ms)
 #[derive(Clone, Debug)]
 pub struct Segment {
     pub start_ms: f32,
@@ -31,37 +31,37 @@ pub struct Segment {
 
 #[derive(Clone, Debug)]
 pub struct Plan {
-    /// Ausschnitte: einer beim Einzelvorfall, mehrere bei Verhaltensfällen, eine Runde bei Blauer Flagge
+    /// Clips: one for a single incident, several for behaviour cases, one lap for a blue flag
     pub segments: Vec<Segment>,
     pub views: Vec<View>,
-    /// Wiedergabe-Tempo: so oft „Speed >“ in der Replay-Leiste (je +×1, 0 = ×1, max. 7 = ×8; nur Blaue Flagge)
+    /// Playback speed: how often to press "Speed >" in the replay bar (+×1 each, 0 = ×1, max. 7 = ×8; blue flag only)
     pub speed_steps: u32,
-    /// Probelauf: alles abfahren, aber nichts aufnehmen
+    /// Dry run: go through everything but record nothing
     pub dry_run: bool,
-    /// Neuer Dateiname (ohne Endung) für die fertige Aufnahme
+    /// New file name (without extension) for the finished recording
     pub rename_stem: Option<String>,
-    /// Unterordner im Aufnahmeordner (pro Event), in den die Datei verschoben wird
+    /// Subfolder in the recording folder (per event) that the file is moved into
     pub rename_folder: Option<String>,
-    /// OBS-Szene, die vor der Aufnahme aktiviert wird (leer = nicht ändern)
+    /// OBS scene activated before recording (empty = don't change)
     pub obs_scene: String,
-    /// Vorlauf: Replay startet so viel früher, damit ACC laden kann (wird nicht aufgenommen)
+    /// Pre-roll: the replay starts this much earlier so ACC can load (not recorded)
     pub preroll_s: f32,
     pub pause_between_views: bool,
     pub standings_tab_s: f32,
-    /// TAB schaltet die Standings um (an/aus) statt nur solange gehalten
+    /// TAB toggles the standings (on/off) instead of only while held
     pub standings_toggle: bool,
-    /// Höhe des Klicks ins freie Bild (Anteil der Fensterhöhe von oben)
+    /// Height of the click into the free picture area (share of the window height from the top)
     pub free_click_y: f32,
-    /// F7-Kamera: Mausbewegung nach unten (px) und wie lange „zurück“ (Pfeil runter) gehalten wird
+    /// F7 camera: mouse movement down (px) and how long "back" (arrow down) is held
     pub f7_mouse_px: i32,
-    /// Seitliche Drehung vor dem Neigen (px, positiv = rechts)
+    /// Sideways rotation before tilting (px, positive = right)
     pub f7_yaw_px: i32,
     pub f7_back_ms: u64,
-    /// Mausrad-Rasten nach oben vor dem Hochfahren (macht die F7-Kamera schneller)
+    /// Mouse wheel notches up before moving up (makes the F7 camera faster)
     pub f7_wheel: i32,
-    /// F7-Kamera nicht automatisch einrichten, sondern Hinweisfenster zeigen
+    /// Don't set up the F7 camera automatically, show a prompt window instead
     pub f7_manual: bool,
-    /// Kamera, mit der die Replay-Leiste bedient wird (Verfolgerkamera)
+    /// Camera used while operating the replay bar (chase camera)
     pub nav_camera: (String, String),
     pub focus_acc: bool,
     pub hud_page: Option<String>,
@@ -69,15 +69,15 @@ pub struct Plan {
     pub obs_port: u16,
     pub obs_password: String,
     pub key_play_pause: crate::keys::KeyCombo,
-    /// Fallback über die Replay-Leiste von ACC (Pfeiltasten + Enter)
+    /// Fallback via the ACC replay bar (arrow keys + Enter)
     pub use_bar: bool,
     pub bar_gap_ms: u64,
-    /// Nur Tastatur (gespeichertes Replay: ACC nimmt Fokus-/Sprungbefehle nicht an)
+    /// Keyboard only (saved replay: ACC does not accept focus/jump commands)
     pub keyboard_only: bool,
 }
 
 impl Plan {
-    /// Länge aller Ausschnitte einer Sicht (Replay-Zeit, s)
+    /// Length of all clips of one view (replay time, s)
     pub fn segments_len_s(&self) -> f32 {
         self.segments.iter().map(|s| (s.end_ms - s.start_ms) / 1000.0).sum()
     }
@@ -86,7 +86,7 @@ impl Plan {
     }
 }
 
-/// OBS-Steuerung, die im Probelauf nichts tut.
+/// OBS control that does nothing in a dry run.
 struct Rec {
     obs: Option<Obs>,
 }
@@ -106,11 +106,11 @@ impl Rec {
     }
 }
 
-/// Benennt die fertige Aufnahme um und verschiebt sie ggf. in einen Unterordner
-/// (OBS gibt die Datei evtl. erst kurz nach dem Stoppen frei). Vorhandene Dateien werden nie überschrieben.
+/// Renames the finished recording and moves it into a subfolder if needed
+/// (OBS may only release the file shortly after stopping). Existing files are never overwritten.
 fn rename_recording(path: &str, folder: Option<&str>, stem: &str) -> Result<String, String> {
     let src = std::path::Path::new(path);
-    let base = src.parent().ok_or("kein Ordner")?;
+    let base = src.parent().ok_or("no folder")?;
     let dir = match folder.filter(|f| !f.is_empty()) {
         Some(f) => {
             let d = base.join(f);
@@ -139,22 +139,22 @@ fn rename_recording(path: &str, folder: Option<&str>, stem: &str) -> Result<Stri
     Err(last)
 }
 
-/// Tempo zurück auf ×1: erst Verfolgerkamera (Pfeiltasten gehen sonst an F7/Helicam), dann „Speed <“.
+/// Speed back to ×1: chase camera first (otherwise the arrow keys go to F7/Helicam), then "Speed <".
 fn reset_speed(acc: &AccClient, plan: &Plan) {
     keys::focus_acc();
     if !plan.nav_camera.1.is_empty() {
         let _ = acc.change_focus(None, Some((plan.nav_camera.0.as_str(), plan.nav_camera.1.as_str())));
         thread::sleep(Duration::from_millis(400));
     }
-    // ACC hat auch Stufen unter ×1 (×0,5 … ×0,125), blindes Mehrfachdrücken landet dort.
-    // Deshalb „Speed <“ einzeln drücken und nach jedem Druck das Tempo über die Replay-Zeit messen,
-    // bis es bei ×1 steht. Ändert der erste Druck nichts, war die Auswahl falsch: anderer Weg zur Leiste.
+    // ACC also has steps below ×1 (×0.5 … ×0.125); pressing blindly several times ends up there.
+    // So press "Speed <" one at a time and measure the speed from the replay time after each press
+    // until it is at ×1. If the first press changes nothing, the selection was wrong: try another way to the bar.
     let gap = plan.bar_gap_ms;
     let y = plan.free_click_y;
     for attempt in 0..3 {
         let mut rate = replay_rate(acc);
         if rate < 0.05 {
-            // Replay steht, Tempo nicht messbar: genau so oft zurück, wie hochgestellt wurde
+            // Replay is paused, speed can't be measured: step back exactly as often as it was raised
             change_speed(plan.speed_steps.min(7), false, gap, y, attempt);
             keys::click_free_area(y);
             return;
@@ -170,7 +170,7 @@ fn reset_speed(acc: &AccClient, plan: &Plan) {
             bar::enter(gap);
             thread::sleep(Duration::from_millis(200));
             rate = replay_rate(acc);
-            // Messung schwankt etwas: bei hohem Tempo mindestens 0,5 Unterschied, darunter 30 %
+            // The measurement fluctuates a bit: at high speed at least 0.5 difference, below that 30 %
             let min_change = if before >= 1.5 { 0.5 } else { 0.3 * before };
             if i == 0 && (rate - before).abs() < min_change {
                 wrong_button = true;
@@ -188,18 +188,18 @@ fn reset_speed(acc: &AccClient, plan: &Plan) {
         if (0.8..1.3).contains(&rate) {
             break;
         }
-        // Übers Ziel hinaus: nächster Durchlauf korrigiert in die andere Richtung
+        // Overshot: the next pass corrects in the other direction
     }
 }
 
-/// Wiedergabe-Tempo aus der Replay-Zeit (0 = angehalten, 1 = normal)
+/// Playback speed from the replay time (0 = paused, 1 = normal)
 fn replay_rate(acc: &AccClient) -> f32 {
     let t1 = acc.snapshot().realtime.current_time_ms();
     thread::sleep(Duration::from_millis(800));
     (acc.snapshot().realtime.current_time_ms() - t1) / 800.0
 }
 
-/// Stellt das Wiedergabe-Tempo über die Replay-Leiste ein („Speed >“ bzw. „Speed <“ n-mal).
+/// Sets the playback speed via the replay bar ("Speed >" or "Speed <" n times).
 fn change_speed(steps: u32, faster: bool, gap_ms: u64, free_click_y: f32, attempt: u32) {
     if steps == 0 {
         return;
@@ -218,13 +218,13 @@ pub struct Progress {
     pub steps: usize,
     pub log: Vec<String>,
     pub output_path: Option<String>,
-    /// Hinweisfenster, auf dessen Bestätigung der Ablauf wartet
+    /// Prompt window whose confirmation the sequence is waiting for
     pub prompt: Option<String>,
-    /// Antwort aus dem Hinweisfenster: Some(true) = OK, Some(false) = Abbrechen
+    /// Answer from the prompt window: Some(true) = OK, Some(false) = cancel
     pub prompt_answer: Option<bool>,
-    /// Probelauf (keine Datei)
+    /// Dry run (no file)
     pub dry_run: bool,
-    /// Grund des Abbruchs (für die Einblendung)
+    /// Reason for aborting (for the overlay)
     pub error: Option<String>,
 }
 
@@ -248,29 +248,29 @@ impl Job {
                 let mut g = p.lock_ok();
                 g.log.push(msg);
             };
-            // Ein Absturz im Ablauf darf die Oberfläche nicht auf „läuft“ hängen lassen
+            // A crash in the sequence must not leave the UI stuck on "running"
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&plan, &acc, &p, &c, &log)))
                 .unwrap_or_else(|e| {
                     let msg = e
                         .downcast_ref::<&str>()
                         .map(|s| s.to_string())
                         .or_else(|| e.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "unbekannter Fehler".into());
-                    log(format!("✖ Interner Fehler im Ablauf: {msg}"));
+                        .unwrap_or_else(|| "unknown error".into());
+                    log(format!("✖ Internal error in the sequence: {msg}"));
                     recover_after_panic(&plan, &log);
-                    Err("interner Fehler".into())
+                    Err("internal error".into())
                 });
             match result {
                 Ok(path) => {
                     if plan.dry_run {
-                        log("✔ Probelauf fertig".into());
+                        log("✔ Dry run complete".into());
                     } else {
-                        log(format!("✔ Fertig. Datei: {}", if path.is_empty() { "(siehe OBS)" } else { &path }));
+                        log(format!("✔ Done. File: {}", if path.is_empty() { "(see OBS)" } else { &path }));
                     }
                     p.lock_ok().output_path = Some(path);
                 }
                 Err(e) => {
-                    log(format!("✖ Abgebrochen: {e}"));
+                    log(format!("✖ Aborted: {e}"));
                     p.lock_ok().error = Some(e);
                 }
             }
@@ -282,8 +282,8 @@ impl Job {
     }
 }
 
-/// Aufräumen nach einem Absturz im Ablauf: gehaltene Tasten loslassen und eine laufende
-/// OBS-Aufnahme beenden (vor dem Start wurde geprüft, dass OBS nicht aufnimmt – sie ist also unsere).
+/// Clean up after a crash in the sequence: release held keys and stop a running
+/// OBS recording (before the start we checked that OBS was not recording – so it is ours).
 fn recover_after_panic(plan: &Plan, log: &dyn Fn(String)) {
     keys::key_up(keys::SCAN_TAB);
     keys::key_up(keys::SCAN_DOWN);
@@ -298,18 +298,18 @@ fn recover_after_panic(plan: &Plan, log: &dyn Fn(String)) {
                     let _ = o.resume_record();
                 }
                 match o.stop_record() {
-                    Ok(path) => log(format!("OBS-Aufnahme beendet (unvollständig): {path}")),
-                    Err(e) => log(format!("⚠ OBS-Aufnahme konnte nicht beendet werden: {e} – bitte in OBS stoppen")),
+                    Ok(path) => log(format!("OBS recording stopped (incomplete): {path}")),
+                    Err(e) => log(format!("⚠ Could not stop the OBS recording: {e} – please stop it in OBS")),
                 }
             }
         }
-        Err(e) => log(format!("⚠ OBS nicht erreichbar ({e}) – Aufnahme ggf. in OBS stoppen")),
+        Err(e) => log(format!("⚠ OBS not reachable ({e}) – stop the recording in OBS if needed")),
     }
 }
 
 fn check_cancel(c: &AtomicBool) -> Result<(), String> {
     if c.load(Ordering::SeqCst) {
-        Err("vom Benutzer abgebrochen".into())
+        Err("cancelled by the user".into())
     } else {
         Ok(())
     }
@@ -324,9 +324,9 @@ fn sleep_cancellable(d: Duration, c: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
-/// Setzt Fokus und Kamera und prüft, ob ACC den Fokus wirklich gewechselt hat.
-/// ACC meldet Fahrzeuge in gespeicherten Replays als 1000 + Index – deshalb werden beide Schreibweisen probiert.
-/// Rückgabe: der Index, den ACC akzeptiert hat.
+/// Sets focus and camera and checks whether ACC really switched the focus.
+/// In saved replays ACC reports cars as 1000 + index – so both forms are tried.
+/// Returns the index that ACC accepted.
 pub fn focus_car(acc: &AccClient, idx: u16, camera: Option<(&str, &str)>, c: &AtomicBool) -> Result<Option<u16>, String> {
     let mut variants = vec![idx];
     if idx >= 1000 {
@@ -346,7 +346,7 @@ pub fn focus_car(acc: &AccClient, idx: u16, camera: Option<(&str, &str)>, c: &At
             thread::sleep(Duration::from_millis(20));
         }
     }
-    // Kamera trotzdem setzen
+    // Set the camera anyway
     if camera.is_some() {
         acc.change_focus(None, camera)?;
     }
@@ -355,14 +355,14 @@ pub fn focus_car(acc: &AccClient, idx: u16, camera: Option<(&str, &str)>, c: &At
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SeekBase {
-    /// Startzeit in Replay-Zeit
+    /// Start time in replay time
     Replay,
-    /// Startzeit in Session-Zeit (so rechnet das Kunos-SDK)
+    /// Start time in session time (this is how the Kunos SDK calculates)
     Session,
 }
 
-/// Fordert ein Instant Replay ab `target_ms` (Replay-Zeit) an und prüft, ob ACC zurückspringt.
-/// Probiert beide Zeitbasen; `preferred` wird zuerst versucht.
+/// Requests an instant replay from `target_ms` (replay time) and checks whether ACC jumps back.
+/// Tries both time bases; `preferred` is tried first.
 pub fn seek_replay(
     acc: &AccClient,
     target_ms: f32,
@@ -383,13 +383,13 @@ pub fn seek_replay(
             SeekBase::Replay => target_ms,
             SeekBase::Session => {
                 if !rt.replay_playing || (rt.session_time_ms - rt.replay_session_time_ms).abs() < 500.0 {
-                    continue; // gleiche Zeitbasis, schon probiert
+                    continue; // same time base, already tried
                 }
                 target_ms + (rt.session_time_ms - rt.replay_session_time_ms)
             }
         };
         acc.instant_replay(start.max(0.0), duration_ms, car_index, camera.0, camera.1)?;
-        // Erfolg: Replay-Zeit springt deutlich zurück in die Nähe des Ziels
+        // Success: the replay time jumps clearly back close to the target
         let t = Instant::now();
         while t.elapsed() < Duration::from_millis(2500) {
             check_cancel(c)?;
@@ -405,9 +405,9 @@ pub fn seek_replay(
     Ok(None)
 }
 
-/// Steuerung der Replay-Leiste in ACC über Pfeiltasten + Enter (Position wird vom linken Rand gezählt).
-/// Reihenfolge der Schaltflächen (von links): Quit, Reverse, HUD, Results, −5 s, Pause, +5 s,
-/// Speed <, Speed >, Car <, Car >, Kamera hoch, Kamera runter.
+/// Controls the ACC replay bar via arrow keys + Enter (position counted from the left edge).
+/// Order of the buttons (from the left): Quit, Reverse, HUD, Results, −5 s, Pause, +5 s,
+/// Speed <, Speed >, Car <, Car >, camera up, camera down.
 pub mod bar {
     use crate::keys::{KeyCombo, scancode};
     use std::thread;
@@ -427,11 +427,11 @@ pub mod bar {
         KeyCombo { key: name.into(), ..Default::default() }
     }
 
-    /// Wählt `target` in der Leiste aus, ohne über den Rand zu zählen: Klick ins Bild blendet die
-    /// Leiste aus, danach öffnet der erste Tastendruck sie unsichtbar auf „Play/Pause“ (ohne die
-    /// Auswahl zu bewegen). Von dort sind es nur noch wenige Schritte. Pfeil hoch/runter bewegt
-    /// die Auswahl nicht; zweimal hoch blendet die Leiste auf „Play/Pause“ ein.
-    /// Liefert false, wenn das ACC-Fenster nicht gefunden wurde (dann wurde nichts gedrückt).
+    /// Selects `target` in the bar without counting from the edge: a click into the picture hides the
+    /// bar, then the first key press opens it invisibly on "Play/Pause" (without moving the
+    /// selection). From there it is only a few steps. Arrow up/down does not move the
+    /// selection; pressing up twice shows the bar on "Play/Pause".
+    /// Returns false if the ACC window was not found (then nothing was pressed).
     pub fn goto(target: i32, gap_ms: u64, free_click_y: f32) -> bool {
         if !crate::keys::click_free_area(free_click_y) {
             return false;
@@ -440,7 +440,7 @@ pub mod bar {
         let (k, n) = if target == PAUSE {
             (key("Up"), 2)
         } else if target < PAUSE {
-            // +1 für den Tastendruck, der die Leiste aktiviert
+            // +1 for the key press that activates the bar
             (key("Left"), PAUSE - target + 1)
         } else {
             (key("Right"), target - PAUSE + 1)
@@ -452,9 +452,9 @@ pub mod bar {
         true
     }
 
-    /// Wählt `target` aus; `attempt` bestimmt den Weg: 0 = über „Play/Pause“ (schnell),
-    /// 1 = alter Weg über den linken Rand, ab 2 = über den rechten Rand mit mehr Pause.
-    /// Bei Weg 1 und 2 wird die Leiste vorher per Klick zurückgesetzt.
+    /// Selects `target`; `attempt` picks the route: 0 = via "Play/Pause" (fast),
+    /// 1 = old route via the left edge, 2+ = via the right edge with a longer pause.
+    /// For routes 1 and 2 the bar is reset with a click first.
     pub fn select(target: i32, gap_ms: u64, free_click_y: f32, attempt: u32) {
         if attempt == 0 && goto(target, gap_ms, free_click_y) {
             return;
@@ -468,9 +468,9 @@ pub mod bar {
         }
     }
 
-    /// Alter Weg: fährt ganz nach links an den Rand („Quit Replay“, wird nie bestätigt) und zählt
-    /// von dort mit Pfeil rechts zur Zielposition. LAST + 2 Schritte reichen von jeder Position
-    /// (+1 für den Tastendruck, der die Leiste aktiviert).
+    /// Old route: moves all the way to the left edge ("Quit Replay", never confirmed) and counts
+    /// from there with arrow right to the target position. LAST + 2 steps are enough from any position
+    /// (+1 for the key press that activates the bar).
     pub fn goto_edge(target: i32, gap_ms: u64) {
         let right = key("Right");
         let left = key("Left");
@@ -484,8 +484,8 @@ pub mod bar {
         }
     }
 
-    /// Ausweichweg über den rechten Rand (langsamer, aber robust): ganz nach rechts, dann mit
-    /// Pfeil links zur Zielposition.
+    /// Fallback route via the right edge (slower but robust): all the way to the right, then with
+    /// arrow left to the target position.
     pub fn goto_right(target: i32, gap_ms: u64) {
         let right = key("Right");
         let left = key("Left");
@@ -499,7 +499,7 @@ pub mod bar {
         }
     }
 
-    /// Shift+Pfeil rechts: nächstes Auto (Shift+links: vorheriges, Shift+hoch: eigenes Auto)
+    /// Shift+arrow right: next car (Shift+left: previous, Shift+up: own car)
     pub fn next_car(gap_ms: u64) {
         KeyCombo { shift: true, key: "Right".into(), ..Default::default() }.tap(40);
         thread::sleep(Duration::from_millis(gap_ms));
@@ -516,14 +516,14 @@ pub mod bar {
     }
 }
 
-/// Fallback: Fahrzeuge mit Shift+Pfeil rechts durchschalten, bis ACC das Ziel fokussiert.
+/// Fallback: cycle through the cars with Shift+arrow right until ACC focuses the target.
 pub fn focus_by_bar(acc: &AccClient, idx: u16, is_own: bool, gap_ms: u64, c: &AtomicBool) -> Result<bool, String> {
     let matches = |f: i32| f == idx as i32 || f == idx as i32 + 1000 || f + 1000 == idx as i32;
     if matches(acc.snapshot().realtime.focused_car_index) {
         return Ok(true);
     }
     if is_own {
-        // Eigenes Auto: Shift+Pfeil hoch statt durchschalten
+        // Own car: Shift+arrow up instead of cycling
         bar::own_car(gap_ms);
         let t = Instant::now();
         while t.elapsed() < Duration::from_millis(1000) {
@@ -546,20 +546,20 @@ pub fn focus_by_bar(acc: &AccClient, idx: u16, is_own: bool, gap_ms: u64, c: &At
             return Ok(true);
         }
         if i == 2 && f == first {
-            return Err("Shift+Pfeil rechts wechselt das Auto nicht – ist ACC im Vordergrund?".into());
+            return Err("Shift+arrow right does not switch the car – is ACC in the foreground?".into());
         }
         if !seen.insert(f) {
-            break; // einmal komplett durchgeschaltet
+            break; // cycled through all cars once
         }
     }
     Ok(false)
 }
 
-/// Fallback: „−5 Seconds“ der Replay-Leiste drücken, bis die Replay-Zeit vor `target_ms` liegt.
+/// Fallback: press "−5 Seconds" in the replay bar until the replay time is before `target_ms`.
 pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, free_click_y: f32, c: &AtomicBool) -> Result<bool, String> {
     let now = acc.snapshot().realtime.current_time_ms();
     if now <= target_ms {
-        // Ziel liegt vorne (z. B. nächster Vorfall): mit „+5 Seconds“ vorspulen, den Rest läuft das Replay
+        // Target is ahead (e.g. the next incident): fast-forward with "+5 Seconds", the replay plays the rest
         if target_ms - now > 15_000.0 {
             bar::select(bar::PLUS5, gap_ms, free_click_y, 0);
             for _ in 0..400 {
@@ -576,7 +576,7 @@ pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, free_click_y:
         }
         return Ok(true);
     }
-    // Erst über „Play/Pause“ (schnell), danach über den linken und zuletzt den rechten Rand (robust).
+    // First via "Play/Pause" (fast), then via the left and finally the right edge (robust).
     for attempt in 0..3 {
         check_cancel(c)?;
         bar::select(bar::MINUS5, gap_ms, free_click_y, attempt);
@@ -591,7 +591,7 @@ pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, free_click_y:
                 return Ok(true);
             }
             if i == 0 && now > before - 2500.0 {
-                break; // Auswahl stand nicht auf „−5 Seconds“
+                break; // selection was not on "−5 Seconds"
             }
             worked = true;
         }
@@ -599,17 +599,17 @@ pub fn rewind_by_bar(acc: &AccClient, target_ms: f32, gap_ms: u64, free_click_y:
             return Ok(false);
         }
     }
-    Err("Replay-Leiste: „−5 Seconds“ hat die Zeit nicht zurückgesetzt (Auswahl falsch?)".into())
+    Err("Replay bar: \"−5 Seconds\" did not move the time back (wrong selection?)".into())
 }
 
-/// Freie Kamera (F7) von oben: F7 drücken, mit gehaltener linker Maustaste im freien Bild
-/// senkrecht nach unten neigen (ACC begrenzt die Neigung selbst), mit dem Mausrad schneller stellen
-/// und mit gehaltenem Pfeil runter aus dem Auto nach oben fahren.
+/// Free camera (F7) from above: press F7, tilt straight down while holding the left mouse button in the
+/// free picture area (ACC limits the tilt itself), speed it up with the mouse wheel
+/// and move up out of the car by holding arrow down.
 pub fn setup_f7_camera(mouse_px: i32, yaw_px: i32, back_ms: u64, wheel: i32, free_click_y: f32) {
     keys::tap(keys::SCAN_F7);
     thread::sleep(Duration::from_millis(400));
     let old = keys::left_down_in_free_area(free_click_y);
-    // Erst seitlich drehen: F7 startet im Cockpit leicht zur Seite geschaut
+    // Rotate sideways first: F7 starts in the cockpit looking slightly to the side
     if yaw_px != 0 {
         let dir = yaw_px.signum() * 25;
         for _ in 0..(yaw_px.abs() / 25).max(1) {
@@ -627,7 +627,7 @@ pub fn setup_f7_camera(mouse_px: i32, yaw_px: i32, back_ms: u64, wheel: i32, fre
     keys::left_up_restore(old);
     thread::sleep(Duration::from_millis(200));
     if wheel != 0 {
-        // Mausrad nach oben: F7-Kamera fährt schneller
+        // Mouse wheel up: the F7 camera moves faster
         keys::wheel_in_free_area(free_click_y, wheel);
         thread::sleep(Duration::from_millis(150));
     }
@@ -636,20 +636,20 @@ pub fn setup_f7_camera(mouse_px: i32, yaw_px: i32, back_ms: u64, wheel: i32, fre
         thread::sleep(Duration::from_millis(back_ms));
         keys::key_up(keys::SCAN_DOWN);
     }
-    // Replay-Leiste, die durch die Mausbewegung erscheint, per Klick ins Bild wieder ausblenden
+    // Hide the replay bar that appears due to the mouse movement with a click into the picture
     thread::sleep(Duration::from_millis(150));
     keys::click_free_area(free_click_y);
 }
 
-/// Dreht das Mausrad so viele Rasten nach unten, wie `setup_f7_camera` nach oben gedreht hat.
+/// Turns the mouse wheel down by as many notches as `setup_f7_camera` turned it up.
 fn restore_f7_wheel(plan: &Plan) {
     f7_wheel_back(plan.free_click_y, plan.f7_wheel);
 }
 
-/// Mausrad `notches` Rasten nach unten in der F7-Kamera. Erst ein echter Klick ins Bild (ACC sicher im
-/// Vordergrund, Replay-Leiste aus). Ein Rad ohne gehaltene Taste hat ACC am Ende der Sicht vermutlich
-/// ignoriert; deshalb wie beim Neigen die linke Taste im Bild halten (ohne Bewegung, die Kamera dreht
-/// sich also nicht) und dabei drehen.
+/// Mouse wheel `notches` notches down in the F7 camera. First a real click into the picture (ACC surely in the
+/// foreground, replay bar hidden). ACC probably ignored a wheel without a held button at the end of the view;
+/// so, as when tilting, hold the left button in the picture (without moving, so the camera does not
+/// rotate) and turn the wheel meanwhile.
 pub fn f7_wheel_back(free_click_y: f32, notches: i32) {
     if notches <= 0 {
         return;
@@ -664,14 +664,14 @@ pub fn f7_wheel_back(free_click_y: f32, notches: i32) {
     thread::sleep(Duration::from_millis(150));
 }
 
-/// Text des Hinweisfensters für die von Hand eingestellte F7-Kamera
-pub const F7_PROMPT: &str = "Freie Kamera (F7) für die Sicht von oben einstellen:\n\n\
-     1. In ACC F7 drücken\n\
-     2. Mit gehaltener linker Maustaste nach unten schauen\n\
-     3. Mit den Pfeiltasten die Höhe einstellen\n\n\
-     Das Replay ist angehalten. Mit OK setzt das Tool die Aufnahme fort.";
+/// Text of the prompt window for the manually adjusted F7 camera
+pub const F7_PROMPT: &str = "Set up the free camera (F7) for the top view:\n\n\
+     1. Press F7 in ACC\n\
+     2. Hold the left mouse button and look down\n\
+     3. Set the height with the arrow keys\n\n\
+     The replay is paused. Press OK and the tool continues the recording.";
 
-/// Zeigt ein Hinweisfenster (über die Oberfläche) und wartet auf OK. Abbrechen beendet die Aufnahme.
+/// Shows a prompt window (via the UI) and waits for OK. Cancel ends the recording.
 fn ask_user(p: &Mutex<Progress>, c: &AtomicBool, text: &str) -> Result<(), String> {
     {
         let mut g = p.lock_ok();
@@ -680,12 +680,12 @@ fn ask_user(p: &Mutex<Progress>, c: &AtomicBool, text: &str) -> Result<(), Strin
     }
     let result = loop {
         if c.load(Ordering::SeqCst) {
-            break Err("vom Benutzer abgebrochen".to_string());
+            break Err("cancelled by the user".to_string());
         }
         let answer = p.lock_ok().prompt_answer;
         match answer {
             Some(true) => break Ok(()),
-            Some(false) => break Err("vom Benutzer abgebrochen".to_string()),
+            Some(false) => break Err("cancelled by the user".to_string()),
             None => thread::sleep(Duration::from_millis(50)),
         }
     };
@@ -695,8 +695,8 @@ fn ask_user(p: &Mutex<Progress>, c: &AtomicBool, text: &str) -> Result<(), Strin
     result
 }
 
-/// Startet ein angehaltenes Replay nur mit Enter (keine Pfeiltasten, damit eine eingestellte
-/// freie Kamera nicht verschoben wird). Der erste Tastendruck aktiviert die Leiste auf „Play“.
+/// Starts a paused replay with Enter only (no arrow keys, so an adjusted free camera
+/// is not moved). The first key press activates the bar on "Play".
 fn play_with_enter(acc: &AccClient, gap_ms: u64, c: &AtomicBool) -> Result<bool, String> {
     for _ in 0..3 {
         let t1 = acc.snapshot().realtime.current_time_ms();
@@ -713,7 +713,7 @@ fn play_with_enter(acc: &AccClient, gap_ms: u64, c: &AtomicBool) -> Result<bool,
     Ok(acc.snapshot().realtime.current_time_ms() - t1 > 150.0)
 }
 
-/// Stellt sicher, dass das Replay vorwärts läuft – sonst Play/Pause drücken.
+/// Makes sure the replay is playing forward – otherwise press Play/Pause.
 fn ensure_playing(acc: &AccClient, key: &crate::keys::KeyCombo, use_bar: bool, gap_ms: u64, free_click_y: f32, log: &dyn Fn(String), c: &AtomicBool) -> Result<(), String> {
     for attempt in 0..2 {
         let t1 = acc.snapshot().realtime.current_time_ms();
@@ -724,25 +724,25 @@ fn ensure_playing(acc: &AccClient, key: &crate::keys::KeyCombo, use_bar: bool, g
         }
         if !key.is_empty() {
             if attempt == 0 {
-                log(format!("  Replay steht – drücke {}", key.label()));
+                log(format!("  Replay is paused – pressing {}", key.label()));
             }
             key.tap(60);
         } else if use_bar {
             if attempt == 0 {
-                log("  Replay steht – drücke Play in der Replay-Leiste".into());
+                log("  Replay is paused – pressing Play in the replay bar".into());
             }
-            // Erst über „Play/Pause“, dann über den rechten Rand
+            // First via "Play/Pause", then via the right edge
             bar::select(bar::PAUSE, gap_ms, free_click_y, attempt * 2);
             bar::enter(gap_ms);
         } else {
-            log("  ⚠ Replay steht – Play/Pause-Taste festlegen oder Replay-Leiste aktivieren".into());
+            log("  ⚠ Replay is paused – set a Play/Pause key or enable the replay bar".into());
             return Ok(());
         }
     }
     Ok(())
 }
 
-/// Wartet, bis ACC das neue Replay gestartet hat (Replay-Zeit springt vor `before_ms`).
+/// Waits until ACC has started the new replay (replay time jumps before `before_ms`).
 fn wait_rewind(acc: &AccClient, before_ms: f32, timeout: Duration, c: &AtomicBool) -> Result<bool, String> {
     let start = Instant::now();
     while start.elapsed() < timeout {
@@ -756,8 +756,8 @@ fn wait_rewind(acc: &AccClient, before_ms: f32, timeout: Duration, c: &AtomicBoo
     Ok(false)
 }
 
-/// Wartet, bis die Replay-Zeit `target_ms` erreicht hat. Liefert false bei Timeout
-/// (z. B. wenn ACC keine Replay-Zeit meldet) – dann wird auf die Wanduhr zurückgefallen.
+/// Waits until the replay time reaches `target_ms`. Returns false on timeout
+/// (e.g. if ACC reports no replay time) – then it falls back to the wall clock.
 fn wait_replay_time(
     acc: &AccClient,
     target_ms: f32,
@@ -784,65 +784,65 @@ fn run(
     log: &dyn Fn(String),
 ) -> Result<String, String> {
     if plan.views.is_empty() {
-        return Err("Keine Sichten ausgewählt".into());
+        return Err("No views selected".into());
     }
     if plan.segments.is_empty() {
-        return Err("Kein Ausschnitt festgelegt".into());
+        return Err("No clip set".into());
     }
     let preroll_ms = plan.preroll_s * 1000.0;
     for (k, s) in plan.segments.iter().enumerate() {
         log(format!(
-            "{}Ausschnitt {} – {}",
-            if plan.segments.len() > 1 { format!("Vorfall {}: ", k + 1) } else { String::new() },
+            "{}Clip {} – {}",
+            if plan.segments.len() > 1 { format!("Incident {}: ", k + 1) } else { String::new() },
             fmt_time(s.start_ms),
             fmt_time(s.end_ms)
         ));
     }
-    log(format!("{} Sicht(en) · Gesamtlänge ca. {:.0} s{}", plan.views.len(), plan.total_len_s(), if plan.dry_run { " · PROBELAUF (keine Aufnahme)" } else { "" }));
+    log(format!("{} view(s) · total length approx. {:.0} s{}", plan.views.len(), plan.total_len_s(), if plan.dry_run { " · DRY RUN (no recording)" } else { "" }));
 
-    p.lock_ok().current = "Startcheck".into();
-    log("Startcheck …".into());
+    p.lock_ok().current = "Start check".into();
+    log("Start check …".into());
     let (checks, obs_conn) = crate::preflight::run(plan, acc, true);
     for item in &checks {
         log(format!("  {} {}", item.symbol(), item.text));
     }
     if let Some(f) = crate::preflight::first_failure(&checks) {
-        return Err(format!("Startcheck: {}", f.text));
+        return Err(format!("Start check: {}", f.text));
     }
     let mut obs = if plan.dry_run {
         Rec { obs: None }
     } else {
-        let Some(mut o) = obs_conn else { return Err("Startcheck: OBS nicht bereit".into()) };
+        let Some(mut o) = obs_conn else { return Err("Start check: OBS not ready".into()) };
         if !plan.obs_scene.is_empty() {
             match o.set_scene(&plan.obs_scene) {
-                Ok(()) => log(format!("OBS-Szene: {}", plan.obs_scene)),
-                Err(e) => return Err(format!("OBS-Szene „{}“ konnte nicht aktiviert werden: {e}", plan.obs_scene)),
+                Ok(()) => log(format!("OBS scene: {}", plan.obs_scene)),
+                Err(e) => return Err(format!("Could not activate OBS scene \"{}\": {e}", plan.obs_scene)),
             }
         }
         Rec { obs: Some(o) }
     };
     let mut speed_applied = false;
-    // F7-Kamera per Mausrad schneller gestellt: nach der Sicht wieder zurückdrehen
+    // F7 camera sped up with the mouse wheel: turn it back after the view
     let mut f7_wheel_raised = false;
 
     if plan.focus_acc || plan.use_bar {
         if keys::focus_acc() {
-            log("ACC-Fenster in den Vordergrund geholt".into());
+            log("Brought the ACC window to the front".into());
         } else {
-            log("Hinweis: ACC-Fenster nicht gefunden/fokussiert".into());
+            log("Note: ACC window not found/focused".into());
         }
         sleep_cancellable(Duration::from_millis(400), c)?;
     }
     if let Some(page) = &plan.hud_page {
         acc.change_hud_page(page)?;
-        log(format!("HUD-Seite: {page}"));
+        log(format!("HUD page: {page}"));
     }
 
     let mut can_pause = plan.pause_between_views;
     let mut seek_base: Option<SeekBase> = None;
     let mut use_sequence = plan.keyboard_only;
     if plan.keyboard_only {
-        log("Gespeichertes Replay erkannt – Steuerung über Tastatur und Replay-Leiste".into());
+        log("Saved replay detected – controlling via keyboard and replay bar".into());
     }
     let mut recording = false;
 
@@ -853,7 +853,7 @@ fn run(
         let start_ms = seg.start_ms.max(0.0);
         let end_ms = seg.end_ms;
         if plan.segments.len() > 1 {
-            log(format!("— Vorfall {}/{} —", si + 1, plan.segments.len()));
+            log(format!("— Incident {}/{} —", si + 1, plan.segments.len()));
         }
         for view in plan.views.iter() {
             let i = step;
@@ -863,7 +863,7 @@ fn run(
                 let mut g = p.lock_ok();
                 g.step = step;
                 g.steps = total_steps;
-                g.current = if plan.segments.len() > 1 { format!("Vorfall {} · {}", si + 1, view.label) } else { view.label.clone() };
+                g.current = if plan.segments.len() > 1 { format!("Incident {} · {}", si + 1, view.label) } else { view.label.clone() };
             }
             log(format!(
                 "[{}/{}] {} – {} / {}",
@@ -874,13 +874,13 @@ fn run(
                 view.camera
             ));
 
-            // 1. Fahrzeug + Kamera setzen (mit Prüfung)
+            // 1. Set car + camera (with verification)
             let cam_pair = (view.camera_set.as_str(), view.camera.as_str());
-            // Bei der F7-Kamera keine ACC-Kamera setzen
+            // Don't set an ACC camera for the F7 camera
             let cam = if view.f7 { None } else { Some(cam_pair) };
-            // Die Replay-Leiste lässt sich nur mit einer normalen Fahrzeugkamera per Tastatur bedienen
-            // (F7 und Helicam fangen die Pfeiltasten ab). Daher erst mit der Verfolgerkamera
-            // navigieren und die Kamera der Sicht erst kurz vor der Aufnahme setzen.
+            // The replay bar can only be operated by keyboard with a normal car camera
+            // (F7 and Helicam capture the arrow keys). So navigate with the chase camera first
+            // and set the view's camera only shortly before recording.
             let nav = (plan.nav_camera.0.as_str(), plan.nav_camera.1.as_str());
             let has_nav = !plan.nav_camera.1.is_empty();
             if use_sequence && has_nav {
@@ -893,7 +893,7 @@ fn run(
                 focus_car(acc, view.car_index, cam, c)?
             };
             match accepted {
-                Some(v) if v != view.car_index => log(format!("  Fokus gesetzt (ACC akzeptiert Index {v})")),
+                Some(v) if v != view.car_index => log(format!("  Focus set (ACC accepts index {v})")),
                 Some(_) => {}
                 None => {
                     if plan.keyboard_only && focus_by_bar(acc, view.car_index, view.is_own, plan.bar_gap_ms, c)? {
@@ -901,26 +901,26 @@ fn run(
                             acc.change_focus(None, Some(nav))?;
                         }
                     } else if plan.use_bar && !plan.keyboard_only && focus_by_bar(acc, view.car_index, view.is_own, plan.bar_gap_ms, c)? {
-                        log("  Fokus über die Replay-Leiste gesetzt".into());
+                        log("  Focus set via the replay bar".into());
                         if cam.is_some() {
                             acc.change_focus(None, cam)?;
                         }
                     } else {
-                        log(format!("  ⚠ ACC hat den Fokus nicht auf Index {} gewechselt", view.car_index));
+                        log(format!("  ⚠ ACC did not switch the focus to index {}", view.car_index));
                     }
                 }
             }
             let car_for_replay = accepted.unwrap_or(view.car_index) as i32;
 
-            // 2. Zurück zum Startpunkt (mit Vorlauf)
-            // Vor der ersten Sicht werden die Standings (TAB) als eigener Abschnitt gezeigt
+            // 2. Back to the start point (with pre-roll)
+            // Before the first view the standings (TAB) are shown as a separate section
             let tab_lead_ms = if i == 0 && plan.standings_tab_s > 0.0 { plan.standings_tab_s * 1000.0 } else { 0.0 };
-            // Die F7-Kamera einzurichten dauert etwas: Vorlauf entsprechend verlängern
+            // Setting up the F7 camera takes a while: extend the pre-roll accordingly
             let f7_lead_ms = if view.f7 && !plan.f7_manual { plan.f7_back_ms as f32 + 1500.0 } else { 0.0 };
             let replay_from = (start_ms - tab_lead_ms - preroll_ms - f7_lead_ms).max(0.0);
-            // Bei beschleunigter Wiedergabe Puffer, damit das Instant Replay nicht endet, bevor das Tempo zurück auf ×1 steht
+            // With sped-up playback add a buffer so the instant replay does not end before the speed is back at ×1
             let duration = end_ms - replay_from + 1500.0 + if plan.speed_steps > 0 { 8000.0 * (1.0 + plan.speed_steps.min(7) as f32) } else { 0.0 };
-            // Live (Instant Replay) wird immer neu gesprungen, sonst endet das laufende Instant Replay mittendrin.
+            // Live (instant replay) always jumps anew, otherwise the running instant replay ends midway.
             let base = if use_sequence {
                 None
             } else {
@@ -929,46 +929,46 @@ fn run(
             match base {
                 Some(b) => {
                     if seek_base.is_none() && b == SeekBase::Session {
-                        log("  Replay-Sprung über Session-Zeit".into());
+                        log("  Replay jump via session time".into());
                     }
                     seek_base = Some(b);
-                    // Fokus/Kamera nach dem Sprung erneut setzen (ACC setzt beim Instant Replay teils zurück)
+                    // Set focus/camera again after the jump (ACC sometimes resets them on instant replay)
                     sleep_cancellable(Duration::from_millis(200), c)?;
                     acc.change_focus(Some(car_for_replay as u16), cam)?;
                 }
                 None => {
                     if !use_sequence {
-                        log("  ACC nimmt den Replay-Sprung nicht an – nutze die Replay-Leiste (−5 Seconds)".into());
+                        log("  ACC does not accept the replay jump – using the replay bar (−5 Seconds)".into());
                         use_sequence = true;
                     }
                     if !plan.use_bar {
                         return Err(format!(
-                            "ACC ist nicht zum Startpunkt {} zurückgesprungen. Replay-Leiste unter ⚙ Einstellungen aktivieren.",
+                            "ACC did not jump back to the start point {}. Enable the replay bar under ⚙ Settings.",
                             fmt_time(replay_from)
                         ));
                     }
                     if acc.snapshot().realtime.current_time_ms() > replay_from + 1000.0 {
-                        // Zurückspulen im angehaltenen Replay: sonst läuft es (bei Blauer Flagge mit
-                        // erhöhtem Tempo) weiter und braucht viel mehr „−5 Seconds“. Fortgesetzt wird danach.
+                        // Rewind in the paused replay: otherwise it keeps playing (for a blue flag at
+                        // increased speed) and needs many more "−5 Seconds". It is resumed afterwards.
                         if !pause_replay(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, c)? {
-                            log("  ⚠ Replay ließ sich vor dem Zurückspulen nicht anhalten".into());
+                            log("  ⚠ Could not pause the replay before rewinding".into());
                         }
                     }
                     if !rewind_by_bar(acc, replay_from, plan.bar_gap_ms, plan.free_click_y, c)? {
-                        return Err(format!("ACC ist nicht zum Startpunkt {} zurückgesprungen", fmt_time(replay_from)));
+                        return Err(format!("ACC did not jump back to the start point {}", fmt_time(replay_from)));
                     }
-                    // Navigationskamera wieder setzen (Leiste kann sie verändern)
+                    // Set the navigation camera again (the bar can change it)
                     if has_nav {
                         acc.change_focus(None, Some(nav))?;
                     }
                 }
             }
             if view.f7 && plan.f7_manual {
-                // Replay anhalten, Benutzer stellt die freie Kamera selbst ein, danach weiter
+                // Pause the replay, the user sets up the free camera, then continue
                 if !pause_replay(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, c)? {
-                    log("  ⚠ Replay ließ sich nicht anhalten".into());
+                    log("  ⚠ Could not pause the replay".into());
                 }
-                log("  Warte auf das Einstellen der freien Kamera (F7) …".into());
+                log("  Waiting for the free camera (F7) to be set up …".into());
                 ask_user(
                     p,
                     c,
@@ -977,20 +977,20 @@ fn run(
                 keys::focus_acc();
                 sleep_cancellable(Duration::from_millis(400), c)?;
                 if !play_with_enter(acc, plan.bar_gap_ms, c)? {
-                    log("  ⚠ Replay läuft nach dem Einstellen nicht weiter".into());
+                    log("  ⚠ Replay does not continue after the setup".into());
                 }
                 keys::click_free_area(plan.free_click_y);
                 sleep_cancellable(Duration::from_millis(300), c)?;
             } else {
                 ensure_playing(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, log, c)?;
                 if plan.speed_steps > 0 && !speed_applied {
-                    // Blaue Flagge: Wiedergabe beschleunigen (Guideline erlaubt das hier).
-                    // Gespeichertes Replay: einmal für alle Sichten; Live: pro Sicht, danach sofort zurück auf ×1.
+                    // Blue flag: speed up playback (the guideline allows it here).
+                    // Saved replay: once for all views; live: per view, then straight back to ×1.
                     keys::focus_acc();
                     let mut rate = 0.0;
                     for attempt in 0..3 {
                         if attempt > 0 {
-                            log("  Tempo nicht übernommen – erneut über den Rand der Leiste".into());
+                            log("  Speed not applied – trying again via the edge of the bar".into());
                         }
                         change_speed(plan.speed_steps.min(7), true, plan.bar_gap_ms, plan.free_click_y, attempt);
                         speed_applied = true;
@@ -1001,23 +1001,23 @@ fn run(
                             break;
                         }
                     }
-                    log(format!("  Wiedergabe-Tempo ca. ×{rate:.1}"));
+                    log(format!("  Playback speed approx. ×{rate:.1}"));
                     if !use_sequence && !view.f7 {
                         keys::click_free_area(plan.free_click_y);
                         sleep_cancellable(Duration::from_millis(300), c)?;
                     }
                 }
                 if use_sequence || view.f7 {
-                    // Nach Bedienung der Leiste: sofort ins Bild klicken, damit die Leiste die Tastatur abgibt
+                    // After using the bar: click into the picture right away so the bar releases the keyboard
                     keys::click_free_area(plan.free_click_y);
                     sleep_cancellable(Duration::from_millis(300), c)?;
                 }
                 if view.f7 {
                     setup_f7_camera(plan.f7_mouse_px, plan.f7_yaw_px, plan.f7_back_ms, plan.f7_wheel, plan.free_click_y);
                     f7_wheel_raised = plan.f7_wheel > 0;
-                    log("  F7-Kamera von oben eingerichtet".into());
+                    log("  F7 top camera set up".into());
                 } else if use_sequence && cam.is_some() {
-                    // Jetzt erst die Kamera der Sicht setzen (z. B. Helicam, Cockpit)
+                    // Only now set the view's camera (e.g. Helicam, cockpit)
                     acc.change_focus(None, cam)?;
                     sleep_cancellable(Duration::from_millis(200), c)?;
                 }
@@ -1025,20 +1025,20 @@ fn run(
 
             let mut just_started = false;
             if tab_lead_ms > 0.0 {
-                // Standings-Abschnitt: Aufnahme beginnt TAB-Dauer vor dem Ausschnitt
+                // Standings section: recording starts the TAB duration before the clip
                 let tab_start = start_ms - tab_lead_ms;
                 if !wait_replay_time(acc, tab_start, Duration::from_secs_f32(plan.preroll_s + 6.0), c)? {
-                    log("  ⚠ Startpunkt nicht erreicht – Replay läuft nicht weiter?".into());
+                    log("  ⚠ Start point not reached – is the replay not playing?".into());
                 }
                 obs.start_record()?;
                 recording = true;
                 just_started = true;
-                log(format!("  {} – Standings (TAB) für {:.1} s", if plan.dry_run { "PROBE: Start (ohne Aufnahme)" } else { "REC: OBS-Aufnahme gestartet" }, plan.standings_tab_s));
-                // Replay-Leiste per Klick ins freie Bild ausblenden, sonst landet TAB in der Leiste statt im Spiel
-                // (nur nötig, wenn die Leiste per Tastatur bedient wurde)
+                log(format!("  {} – standings (TAB) for {:.1} s", if plan.dry_run { "DRY: start (no recording)" } else { "REC: OBS recording started" }, plan.standings_tab_s));
+                // Hide the replay bar with a click into the free picture area, otherwise TAB goes to the bar instead of the game
+                // (only needed if the bar was operated by keyboard)
                 if use_sequence || plan.use_bar {
                     if !keys::click_free_area(plan.free_click_y) {
-                        log("  ⚠ ACC-Fenster für den Klick ins Bild nicht gefunden".into());
+                        log("  ⚠ ACC window not found for the click into the picture".into());
                     }
                     sleep_cancellable(Duration::from_millis(400), c)?;
                 }
@@ -1047,7 +1047,7 @@ fn run(
                 } else {
                     keys::key_down(keys::SCAN_TAB);
                 }
-                // Ergebnis erst nach dem Loslassen auswerten: bei Abbruch darf TAB nicht gedrückt bleiben
+                // Evaluate the result only after releasing: on cancel TAB must not stay pressed
                 let shown = wait_replay_time(acc, start_ms, Duration::from_secs_f32(plan.standings_tab_s + 3.0), c);
                 if plan.standings_toggle {
                     keys::tap(keys::SCAN_TAB);
@@ -1056,30 +1056,30 @@ fn run(
                 }
                 let shown = shown?;
                 if !shown {
-                    log("  ⚠ Replay-Zeit lief während der Standings nicht weiter".into());
+                    log("  ⚠ Replay time did not advance during the standings".into());
                 }
             }
 
             let synced = wait_replay_time(acc, start_ms, Duration::from_secs_f32(plan.preroll_s + 6.0), c)?;
             if !synced {
-                log("  ⚠ Startpunkt nicht erreicht – Replay läuft nicht weiter?".into());
+                log("  ⚠ Start point not reached – is the replay not playing?".into());
             }
 
-            // Aufnahme starten bzw. fortsetzen
+            // Start or resume the recording
             if just_started {
-                // läuft bereits seit den Standings
+                // already running since the standings
             } else if !recording {
                 obs.start_record()?;
                 recording = true;
-                log(if plan.dry_run { "  PROBE: Start (ohne Aufnahme)".into() } else { "  REC: OBS-Aufnahme gestartet".into() });
+                log(if plan.dry_run { "  DRY: start (no recording)".into() } else { "  REC: OBS recording started".into() });
             } else if can_pause {
                 if let Err(e) = obs.resume_record() {
-                    log(format!("  ⚠ Fortsetzen fehlgeschlagen ({e}) – nehme durchgehend auf"));
+                    log(format!("  ⚠ Resume failed ({e}) – recording continuously"));
                     can_pause = false;
                 }
             }
 
-            // Bis zum Ende des Ausschnitts warten
+            // Wait until the end of the clip
             let clip_wall = Duration::from_secs_f32((end_ms - start_ms) / 1000.0 + 3.0);
             let reached = if synced {
                 wait_replay_time(acc, end_ms, clip_wall, c)?
@@ -1088,30 +1088,30 @@ fn run(
                 true
             };
             if !reached {
-                log("  ⚠ Replay-Ende nicht erkannt – fahre fort".into());
+                log("  ⚠ End of replay clip not detected – continuing".into());
             }
             let last = step == total_steps;
-            // Live-Replay mit Tempo: vor dem Ende des Instant Replays zurück auf ×1, sonst geht das Replay kaputt.
-            // Dabei darf nichts davon ins Video: auch nach der letzten Sicht erst pausieren (Stoppen geht auch pausiert).
+            // Live replay with speed: back to ×1 before the instant replay ends, otherwise the replay breaks.
+            // None of this may end up in the video: pause even after the last view (stopping also works while paused).
             let reset_now = speed_applied && !use_sequence;
             if (!last || reset_now) && can_pause {
                 if let Err(e) = obs.pause_record() {
                     log(format!(
-                        "  ⚠ Pausieren nicht möglich ({e}) – Sichtwechsel wird mit aufgenommen"
+                        "  ⚠ Cannot pause ({e}) – the view change will be recorded too"
                     ));
                     can_pause = false;
                 }
             }
             if f7_wheel_raised && !last {
-                // Noch in der F7-Kamera: Kameratempo zurückdrehen (nach der letzten Sicht erst nach dem Stoppen)
+                // Still in the F7 camera: turn the camera speed back (after the last view only after stopping)
                 restore_f7_wheel(plan);
                 f7_wheel_raised = false;
-                log("  F7-Kameratempo zurückgestellt".into());
+                log("  F7 camera speed reset".into());
             }
             if reset_now {
                 reset_speed(acc, plan);
                 speed_applied = false;
-                log("  Wiedergabe-Tempo zurück auf ×1".into());
+                log("  Playback speed back to ×1".into());
             }
         }
         }
@@ -1119,64 +1119,64 @@ fn run(
         let mut path = obs.stop_record()?;
         recording = false;
         if plan.dry_run {
-            log("Probelauf beendet – es wurde nichts aufgenommen".into());
+            log("Dry run finished – nothing was recorded".into());
             return Ok(String::new());
         }
-        log("OBS-Aufnahme beendet".into());
+        log("OBS recording stopped".into());
         if let (Some(stem), false) = (&plan.rename_stem, path.is_empty()) {
             match rename_recording(&path, plan.rename_folder.as_deref(), stem) {
                 Ok(newp) => {
                     let np = std::path::Path::new(&newp);
                     let name = |p: Option<&std::path::Path>| p.and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                     let moved = np.parent() != std::path::Path::new(&path).parent();
-                    log(format!("Datei umbenannt: {}{}", if moved { format!("{}\\", name(np.parent())) } else { String::new() }, name(Some(np))));
+                    log(format!("File renamed: {}{}", if moved { format!("{}\\", name(np.parent())) } else { String::new() }, name(Some(np))));
                     path = newp;
                 }
-                Err(e) => log(format!("⚠ Umbenennen nicht möglich ({e}) – Datei bleibt unter dem OBS-Namen")),
+                Err(e) => log(format!("⚠ Rename failed ({e}) – the file keeps its OBS name")),
             }
         }
         Ok(path)
     })();
 
     if result.is_err() && recording {
-        // Bei Fehler/Abbruch Aufnahme sauber beenden
+        // On error/cancel stop the recording cleanly
         let _ = obs.resume_record();
         match obs.stop_record() {
-            Ok(path) if !plan.dry_run => log(format!("OBS-Aufnahme beendet (unvollständig): {path}")),
+            Ok(path) if !plan.dry_run => log(format!("OBS recording stopped (incomplete): {path}")),
             Ok(_) => {}
-            Err(e) => log(format!("⚠ OBS-Aufnahme konnte nicht beendet werden ({e}) – bitte in OBS stoppen")),
+            Err(e) => log(format!("⚠ Could not stop the OBS recording ({e}) – please stop it in OBS")),
         }
     }
-    // Replay nach der Aufnahme anhalten (gespeichertes Replay über Tastatur/Leiste;
-    // in einer Live-Session endet das Instant Replay von selbst)
+    // Pause the replay after the recording (saved replay via keyboard/bar;
+    // in a live session the instant replay ends by itself)
     if f7_wheel_raised {
-        // F7-Kameratempo zurück, solange die F7-Kamera noch aktiv ist (vor dem Kamerawechsel für die Leiste),
-        // damit der nächste Report aus demselben Replay wieder mit dem alten Tempo startet
+        // Reset the F7 camera speed while the F7 camera is still active (before switching cameras for the bar),
+        // so the next report from the same replay starts with the old speed again
         restore_f7_wheel(plan);
-        log("F7-Kameratempo zurückgestellt".into());
+        log("F7 camera speed reset".into());
     }
     if speed_applied {
-        // Tempo muss vor dem Verlassen des Replays wieder auf ×1 stehen
+        // Speed must be back at ×1 before leaving the replay
         reset_speed(acc, plan);
-        log("Wiedergabe-Tempo zurück auf ×1".into());
+        log("Playback speed back to ×1".into());
     }
     if use_sequence {
         let no_cancel = AtomicBool::new(false);
-        // Vor dem Anhalten zurück auf die Verfolgerkamera, sonst greifen die Pfeiltasten nicht in der Leiste
+        // Switch back to the chase camera before pausing, otherwise the arrow keys don't work in the bar
         if !plan.nav_camera.1.is_empty() {
             let _ = acc.change_focus(None, Some((plan.nav_camera.0.as_str(), plan.nav_camera.1.as_str())));
             thread::sleep(Duration::from_millis(400));
         }
         match pause_replay(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, &no_cancel) {
-            Ok(true) => log("Replay angehalten".into()),
-            Ok(false) => log("⚠ Replay konnte nicht angehalten werden".into()),
-            Err(e) => log(format!("⚠ Replay anhalten: {e}")),
+            Ok(true) => log("Replay paused".into()),
+            Ok(false) => log("⚠ Could not pause the replay".into()),
+            Err(e) => log(format!("⚠ Pausing the replay: {e}")),
         }
     }
     result
 }
 
-/// Hält das Replay an (Play/Pause-Taste oder „Pause“ in der Replay-Leiste) und prüft, ob die Zeit steht.
+/// Pauses the replay (Play/Pause key or "Pause" in the replay bar) and checks that the time stands still.
 pub fn pause_replay(
     acc: &AccClient,
     key: &crate::keys::KeyCombo,
@@ -1200,7 +1200,7 @@ pub fn pause_replay(
         } else if use_bar {
             bar::select(bar::PAUSE, gap_ms, free_click_y, attempt);
             bar::enter(gap_ms);
-            // Leiste wieder ausblenden
+            // Hide the bar again
             crate::keys::click_free_area(free_click_y);
         } else {
             return Ok(false);
@@ -1211,7 +1211,7 @@ pub fn pause_replay(
 }
 
 pub fn fmt_time(ms: f32) -> String {
-    // Erst auf Zehntelsekunden runden, damit z. B. 59,96 s nicht als „00:60.0“ erscheint
+    // Round to tenths of a second first so that e.g. 59.96 s does not show up as "00:60.0"
     let tenths = (ms.max(0.0) / 100.0).round() as u64;
     let h = tenths / 36_000;
     let m = (tenths / 600) % 60;
@@ -1225,7 +1225,7 @@ pub fn fmt_time(ms: f32) -> String {
 
 #[cfg(test)]
 mod sim {
-    //! Ende-zu-Ende-Test gegen einen simulierten ACC- und OBS-Server.
+    //! End-to-end test against a simulated ACC and OBS server.
     use super::*;
     use crate::acc::{AccClient, AccConfig};
     use std::net::{TcpListener, UdpSocket};
@@ -1242,7 +1242,7 @@ mod sim {
         sock.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
         thread::spawn(move || {
             let mut peer = None;
-            let mut replay_base = 500_000f32; // Benutzer steht bei 500 s
+            let mut replay_base = 500_000f32; // user is at 500 s
             let mut replay_t0 = Instant::now();
             let mut buf = [0u8; 2048];
             let mut entry_requests = 0;
@@ -1260,7 +1260,7 @@ mod sim {
                             sock.send_to(&p, from).unwrap();
                         }
                         10 if { entry_requests += 1; entry_requests == 1 } => {
-                            // Wie im Replay beobachtet: erste Entry-List ist leer
+                            // As observed in replays: the first entry list is empty
                             let mut p = vec![4u8];
                             p.extend_from_slice(&1i32.to_le_bytes());
                             p.extend_from_slice(&0u16.to_le_bytes());
@@ -1290,7 +1290,7 @@ mod sim {
                         51 => {
                             let start = f32::from_le_bytes(buf[5..9].try_into().unwrap());
                             replay_base = start;
-                            replay_t0 = Instant::now() + Duration::from_millis(300); // Ladezeit
+                            replay_t0 = Instant::now() + Duration::from_millis(300); // loading time
                         }
                         _ => {}
                     }
@@ -1311,7 +1311,7 @@ mod sim {
                     p.extend_from_slice(&t.to_le_bytes());
                     p.extend_from_slice(&1000f32.to_le_bytes());
                     let _ = sock.send_to(&p, to);
-                    // Car-Updates für beide Fahrzeuge (nur Kopf: Index, Fahrerindex, Fahrerzahl)
+                    // Car updates for both cars (header only: index, driver index, driver count)
                     for idx in [0u16, 1] {
                         let mut p = vec![3u8];
                         p.extend_from_slice(&idx.to_le_bytes());
@@ -1375,7 +1375,7 @@ mod sim {
         .unwrap();
         let t = Instant::now();
         while acc.snapshot().cars.len() < 2 || acc.snapshot().cars[&1].race_number != 22 {
-            assert!(t.elapsed() < Duration::from_secs(5), "keine ACC-Daten");
+            assert!(t.elapsed() < Duration::from_secs(5), "no ACC data");
             thread::sleep(Duration::from_millis(20));
         }
         let st = acc.snapshot();
@@ -1432,11 +1432,11 @@ mod sim {
             println!("{l}");
         }
         assert_eq!(g.output_path.as_deref(), Some("C:/Videos/test.mkv"));
-        assert!(!g.log.iter().any(|l| l.contains("⚠")), "Synchronisation fehlgeschlagen");
+        assert!(!g.log.iter().any(|l| l.contains("⚠")), "synchronisation failed");
         let calls: Vec<String> = obs_calls.lock_ok().iter().map(|c| c[4..].to_string()).collect();
         assert_eq!(calls, ["GetRecordStatus", "GetSceneList", "GetRecordDirectory", "StartRecord", "PauseRecord", "ResumeRecord", "StopRecord"]);
-        assert!(g.log.iter().any(|l| l.contains("✔ OBS verbunden")));
-        println!("Dauer: {:.1} s", t.elapsed().as_secs_f32());
+        assert!(g.log.iter().any(|l| l.contains("✔ OBS connected")));
+        println!("Duration: {:.1} s", t.elapsed().as_secs_f32());
     }
 
     #[test]
@@ -1453,7 +1453,7 @@ mod sim {
         .unwrap();
         let t = Instant::now();
         while acc.snapshot().cars.len() < 2 || acc.snapshot().cars[&1].race_number != 22 {
-            assert!(t.elapsed() < Duration::from_secs(5), "keine ACC-Daten");
+            assert!(t.elapsed() < Duration::from_secs(5), "no ACC data");
             thread::sleep(Duration::from_millis(20));
         }
         let st = acc.snapshot();
@@ -1514,11 +1514,11 @@ mod sim {
         }
         assert_eq!(g.output_path.as_deref(), Some(""));
         assert_eq!(g.steps, 4);
-        assert!(g.log.iter().any(|l| l.contains("Probelauf fertig")));
-        assert!(!g.log.iter().any(|l| l.contains("⚠")), "Synchronisation fehlgeschlagen");
+        assert!(g.log.iter().any(|l| l.contains("Dry run complete")));
+        assert!(!g.log.iter().any(|l| l.contains("⚠")), "synchronisation failed");
         let calls: Vec<String> = obs_calls.lock_ok().iter().map(|c| c[4..].to_string()).collect();
-        assert!(calls.is_empty(), "Probelauf darf OBS nicht ansprechen: {calls:?}");
-        println!("Dauer: {:.1} s", t.elapsed().as_secs_f32());
+        assert!(calls.is_empty(), "a dry run must not talk to OBS: {calls:?}");
+        println!("Duration: {:.1} s", t.elapsed().as_secs_f32());
     }
 
     #[test]
@@ -1535,18 +1535,18 @@ mod sim {
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("2026-12-05 20-00-00.mkv");
         std::fs::write(&src, b"x").unwrap();
-        let out = super::rename_recording(src.to_str().unwrap(), None, "Report_1_S1_Nr44-Test_07-18").unwrap();
-        assert!(out.ends_with("Report_1_S1_Nr44-Test_07-18.mkv"));
+        let out = super::rename_recording(src.to_str().unwrap(), None, "Report_1_S1_No44-Test_07-18").unwrap();
+        assert!(out.ends_with("Report_1_S1_No44-Test_07-18.mkv"));
         std::fs::write(&src, b"y").unwrap();
-        let out2 = super::rename_recording(src.to_str().unwrap(), None, "Report_1_S1_Nr44-Test_07-18").unwrap();
-        assert!(out2.ends_with("Report_1_S1_Nr44-Test_07-18_2.mkv"));
-        // in den Event-Ordner, ohne die vorhandene Datei zu überschreiben
+        let out2 = super::rename_recording(src.to_str().unwrap(), None, "Report_1_S1_No44-Test_07-18").unwrap();
+        assert!(out2.ends_with("Report_1_S1_No44-Test_07-18_2.mkv"));
+        // into the event folder, without overwriting the existing file
         std::fs::write(&src, b"z").unwrap();
-        let out3 = super::rename_recording(src.to_str().unwrap(), Some("2026-12-07_Event"), "Report_1_S1_Nr44-Test_07-18").unwrap();
-        assert_eq!(std::path::Path::new(&out3), dir.join("2026-12-07_Event").join("Report_1_S1_Nr44-Test_07-18.mkv"));
+        let out3 = super::rename_recording(src.to_str().unwrap(), Some("2026-12-07_Event"), "Report_1_S1_No44-Test_07-18").unwrap();
+        assert_eq!(std::path::Path::new(&out3), dir.join("2026-12-07_Event").join("Report_1_S1_No44-Test_07-18.mkv"));
         std::fs::write(&src, b"w").unwrap();
-        let out4 = super::rename_recording(src.to_str().unwrap(), Some("2026-12-07_Event"), "Report_1_S1_Nr44-Test_07-18").unwrap();
-        assert!(out4.ends_with("Report_1_S1_Nr44-Test_07-18_2.mkv"));
+        let out4 = super::rename_recording(src.to_str().unwrap(), Some("2026-12-07_Event"), "Report_1_S1_No44-Test_07-18").unwrap();
+        assert!(out4.ends_with("Report_1_S1_No44-Test_07-18_2.mkv"));
         assert_eq!(std::fs::read(&out3).unwrap(), b"z");
         let _ = std::fs::remove_dir_all(&dir);
     }

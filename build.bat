@@ -2,7 +2,7 @@
 cargo build --release
 if errorlevel 1 (
     echo.
-    echo Build fehlgeschlagen - siehe Meldungen oben.
+    echo Build failed - see the messages above.
     pause
     exit /b 1
 )

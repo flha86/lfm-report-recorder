@@ -1,16 +1,16 @@
-//! Globales Tastenkürzel F9 (funktioniert auch, während ACC im Vordergrund ist).
+//! Global F9 hotkey (also works while ACC is in the foreground).
 
 use std::sync::mpsc::{Receiver, channel};
 
-/// Startet einen Hintergrund-Thread, der F9 systemweit registriert. Jeder Druck kommt als
-/// Nachricht im Receiver an; `on_press` wird zusätzlich aufgerufen (z. B. um die Oberfläche neu zu zeichnen).
+/// Starts a background thread that registers F9 system-wide. Each press arrives as a
+/// message in the receiver; `on_press` is called as well (e.g. to repaint the UI).
 pub fn spawn_f9(on_press: impl Fn() + Send + 'static) -> (Receiver<()>, Result<(), String>) {
     let (tx, rx) = channel();
     let (ok_tx, ok_rx) = channel();
     std::thread::spawn(move || imp::run(tx, ok_tx, on_press));
     let status = ok_rx
         .recv_timeout(std::time::Duration::from_secs(2))
-        .unwrap_or_else(|_| Err("Tastenkürzel-Thread antwortet nicht".into()));
+        .unwrap_or_else(|_| Err("Hotkey thread is not responding".into()));
     (rx, status)
 }
 
@@ -19,7 +19,7 @@ mod imp {
     use std::sync::mpsc::Sender;
     use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
 
-    /// Spielt eine WAV-Datei aus dem Speicher ab (blockiert bis zum Ende, läuft im Hintergrund-Thread).
+    /// Plays a WAV file from memory (blocks until done, runs in the background thread).
     pub fn play_wav(wav: &[u8]) {
         unsafe {
             PlaySoundW(wav.as_ptr() as *const u16, std::ptr::null_mut(), SND_MEMORY | SND_SYNC | SND_NODEFAULT);
@@ -31,7 +31,7 @@ mod imp {
     pub fn run(tx: Sender<()>, ok: Sender<Result<(), String>>, on_press: impl Fn()) {
         unsafe {
             if RegisterHotKey(std::ptr::null_mut(), 1, MOD_NOREPEAT, VK_F9 as u32) == 0 {
-                let _ = ok.send(Err("F9 ist bereits von einem anderen Programm belegt".into()));
+                let _ = ok.send(Err("F9 is already taken by another program".into()));
                 return;
             }
             let _ = ok.send(Ok(()));
@@ -53,13 +53,13 @@ mod imp {
     use std::sync::mpsc::Sender;
     pub fn play_wav(_wav: &[u8]) {}
     pub fn run(_tx: Sender<()>, ok: Sender<Result<(), String>>, _on_press: impl Fn()) {
-        let _ = ok.send(Err("Globale Tastenkürzel nur unter Windows".into()));
+        let _ = ok.send(Err("Global hotkeys only work on Windows".into()));
     }
 }
 
-/// Bestätigungston: zwei kurze hohe Töne bei Erfolg, ein tiefer Ton bei Fehler (läuft im Hintergrund).
-/// `volume` in Prozent (0 = stumm). Der Ton wird selbst erzeugt, weil der Windows-Piepton keine
-/// Lautstärke kennt.
+/// Confirmation sound: two short high beeps on success, one low beep on failure (runs in the background).
+/// `volume` in percent (0 = mute). The sound is generated here because the Windows beep has no
+/// volume setting.
 pub fn beep(ok: bool, volume: u8) {
     if volume == 0 {
         return;
@@ -69,9 +69,9 @@ pub fn beep(ok: bool, volume: u8) {
     std::thread::spawn(move || imp::play_wav(&wav));
 }
 
-/// Erzeugt eine WAV-Datei (16 Bit, mono) aus Tönen (Frequenz in Hz, Dauer in ms) mit kurzer
-/// Ein- und Ausblendung gegen Knacken. `gain` 0..1; die Lautstärke wirkt quadratisch, damit der
-/// Regler im unteren Bereich fein genug ist.
+/// Builds a WAV file (16 bit, mono) from tones (frequency in Hz, duration in ms) with a short
+/// fade in and out against clicks. `gain` 0..1; volume is applied quadratically so the
+/// slider is fine enough at the low end.
 pub fn tone_wav(tones: &[(f32, u32)], gain: f32) -> Vec<u8> {
     const RATE: u32 = 44_100;
     let amp = 0.6 * gain.clamp(0.0, 1.0).powi(2) * i16::MAX as f32;

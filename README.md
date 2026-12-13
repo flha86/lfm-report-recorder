@@ -1,53 +1,78 @@
 # LFM Report Recorder (ACC)
 
-Windows-Tool, das Report-Videos für **Low Fuel Motorsport** in **Assetto Corsa Competizione** automatisch nach der LFM-Reporting-Guideline aufnimmt.
-Es steuert das ACC-Replay (Zeitpunkt, Fahrzeug, Kamera, Standings) und die Aufnahme in OBS. Am Ende liegt **ein fertiges Video** im Aufnahmeordner.
+Windows tool that automatically records report videos for **Low Fuel Motorsport** in **Assetto Corsa Competizione** according to the LFM reporting guideline.
+It controls the ACC replay (time, car, camera, standings) and the recording in OBS. At the end there is **one finished video** in the recording folder.
 
-Aktuelle Version und Änderungen: siehe [CHANGELOG.md](CHANGELOG.md) oder den Reiter **Changelog** in der App.
+Current version and changes: see [CHANGELOG.md](CHANGELOG.md) or the **Changelog** tab in the app.
 
-Offizielle Vorgaben: [ACC Reporting-Guideline von LFM (PDF)](https://drive.google.com/file/d/13kz8WVGOGjbKvZv7in6232_IgYrWa41U/view) · [LFM-FAQ zu Reports](https://lowfuelmotorsport.com/faq?tab=faq). Der Reiter **Guideline** in der App verlinkt beides.
+Official rules: [LFM ACC reporting guideline (PDF)](https://drive.google.com/file/d/13kz8WVGOGjbKvZv7in6232_IgYrWa41U/view) · [LFM FAQ on reports](https://lowfuelmotorsport.com/faq?tab=faq). The **Guideline** tab in the app links to both.
 
----
-
-## Inhalt
-
-- [Funktionen](#funktionen)
-- [Voraussetzungen](#voraussetzungen)
-- [Einrichtung](#einrichtung)
-- [Report aufnehmen](#report-aufnehmen)
-- [Aufnahme-Modi](#aufnahme-modi)
-- [Gespeicherte Replays](#gespeicherte-replays)
-- [Einstellungen](#einstellungen)
-- [Probleme und Lösungen](#probleme-und-lösungen)
-- [Bauen](#bauen)
+![Record tab: driver list, involved drivers, time window and recording plan](docs/screenshots/record.png)
 
 ---
 
-## Funktionen
+## Contents
 
-| Bereich | Was das Tool macht |
+- [Features](#features)
+- [Screenshots](#screenshots)
+- [Requirements](#requirements)
+- [Setup](#setup)
+- [Recording a report](#recording-a-report)
+- [Recording modes](#recording-modes)
+- [Saved replays](#saved-replays)
+- [Settings](#settings)
+- [Troubleshooting](#troubleshooting)
+- [Building](#building)
+- [Disclaimer](#disclaimer)
+- [License](#license)
+
+---
+
+## Features
+
+| Area | What the tool does |
 |---|---|
-| Fahrerliste | lädt die LFM-Entrylist über Session-ID (oder Link) und Split; alternativ die Fahrzeugliste aus dem ACC-Replay |
-| Sichten | beide Beteiligten mit **Far Chase**, optional **Cockpit mit Lenkrad** und **Sicht von oben** (ACC-Kamera oder freie Kamera F7); als **Drittpartei** beide Beteiligten plus eigene Sicht und beliebige Zusatzsichten |
-| Standings | TAB-Übersicht als eigener Abschnitt zu Beginn des Videos |
-| Ein Video | OBS wird zwischen den Sichten pausiert – keine Sprünge im Video |
-| Modi | Einzelner Vorfall · Mehrere Vorfälle · Blaue Flagge (ganze Runde, ×1–×8) |
-| F9 | globales Tastenkürzel, funktioniert auch direkt in ACC; während einer Aufnahme bricht F9 sie ab. Bestätigung per Ton und Einblendung über ACC, auch wenn eine Aufnahme ganz fertig ist |
-| Probelauf | kompletter Ablauf in ACC, ohne dass OBS aufnimmt |
-| Startcheck | prüft vor jeder Aufnahme ACC, ACC-Fenster, OBS, Szene, Aufnahmeordner und Speicherplatz; auch einzeln per Knopf |
-| Dateien | automatischer Dateiname aus Vorlage und Ordner pro Event, z. B. `2026-12-07_GT3-Sprint-Series_Monza\Report_352579_S1_Nr44-Mustermann_vs_Nr12-Beispiel_07-18.mkv`, „Ordner öffnen“ |
-| Prüfungen | Videolänge (max. 3 min), Report-Zähler pro Rennen, OBS-Check, Warnung solange ACC keine Replay-Zeit meldet |
+| Driver list | loads the LFM entry list via session ID (or link) and split; alternatively the car list from the ACC replay |
+| Views | both involved drivers with **Far Chase**, optionally **cockpit with steering wheel** and **top view** (ACC camera or free camera F7); as a **third party** both involved drivers plus your own view and any number of extra views |
+| Standings | TAB overview as a separate section at the start of the video |
+| One video | OBS is paused between the views – no jumps in the video |
+| Modes | single incident · multiple incidents · blue flag (whole lap, ×1–×8) |
+| F9 | global hotkey that also works directly in ACC; during a recording F9 cancels it. Confirmation by sound and an overlay on top of ACC, also when a recording is completely finished |
+| Dry run | the complete sequence in ACC without OBS recording |
+| Start check | before every recording checks ACC, the ACC window, OBS, scene, recording folder and disk space; also available as a button |
+| Files | automatic file name from a template and a folder per event, e.g. `2026-12-07_GT3-Sprint-Series_Monza\Report_352579_S1_No44-Doe_vs_No12-Example_07-18.mkv`, "Open folder" |
+| Checks | video length (max. 3 min), report counter per race, OBS check, warning as long as ACC reports no replay time |
 
-## Voraussetzungen
+## Screenshots
+
+**Multiple incidents** – mark each incident with F9, all of them end up in one video:
+
+![Multiple incidents mode with three marked incidents and the recording plan](docs/screenshots/multiple-incidents.png)
+
+**Blue flag** – F9 sets lap start and end, playback can be sped up:
+
+![Blue flag mode with lap start, lap end and playback speed](docs/screenshots/blue-flag.png)
+
+**Settings** – ACC broadcasting, OBS WebSocket, file name templates and hotkeys:
+
+![Settings tab with ACC, OBS and file name settings](docs/screenshots/settings.png)
+
+**Guideline** – summary of the LFM reporting rules with links to the official documents:
+
+![Guideline tab](docs/screenshots/guideline.png)
+
+> The screenshots show the real app with sample data. ACC and OBS were simulated, so the drivers, times and folders are examples.
+
+## Requirements
 
 - Windows 10/11
-- Assetto Corsa Competizione mit aktivierter Broadcasting-Schnittstelle
-- OBS Studio 28 oder neuer (obs-websocket ist eingebaut)
+- Assetto Corsa Competizione with the broadcasting interface enabled
+- OBS Studio 28 or newer (obs-websocket is built in)
 
-## Einrichtung
+## Setup
 
-### 1. ACC Broadcasting
-Datei `Dokumente\Assetto Corsa Competizione\Config\broadcasting.json`:
+### 1. ACC broadcasting
+File `Documents\Assetto Corsa Competizione\Config\broadcasting.json`:
 
 ```json
 {
@@ -57,86 +82,98 @@ Datei `Dokumente\Assetto Corsa Competizione\Config\broadcasting.json`:
 }
 ```
 
-Das geht auch im Tool: **Einstellungen → ACC Broadcasting → „broadcasting.json schreiben“** (sichert die ursprüngliche Datei einmalig als `broadcasting.json.bak`). ACC danach neu starten.
+You can also do this in the tool: **Settings → ACC Broadcasting → "Write broadcasting.json"** (backs up the original file once as `broadcasting.json.bak`). Restart ACC afterwards.
 
 ### 2. OBS WebSocket
-In OBS: **Werkzeuge → WebSocket-Server-Einstellungen → WebSocket-Server aktivieren** (Standardport 4455).
-Passwort im Tool unter **Einstellungen → OBS WebSocket** eintragen und **„Verbindung testen“**. Danach lässt sich dort die **Szene für Reports** auswählen.
+In OBS: **Tools → WebSocket Server Settings → Enable WebSocket server** (default port 4455).
+Enter the password in the tool under **Settings → OBS WebSocket** and click **"Test connection"**. Then you can pick the **scene for reports** there.
 
-> Pausieren zwischen den Sichten funktioniert nur, wenn die Aufnahme in OBS einen eigenen Encoder nutzt – also **nicht** „Gleich wie Stream“. Sonst nimmt das Tool durchgehend auf und meldet das im Protokoll.
+> Pausing between the views only works if the recording in OBS uses its own encoder – i.e. **not** "Same as stream". Otherwise the tool records continuously and says so in the log.
 
 ### 3. HUD in ACC
-Die Pedal-Anzeige (Gas/Bremse) muss im Replay-HUD sichtbar sein. Das stellst du einmal in ACC ein.
+The pedal display (throttle/brake) must be visible in the replay HUD. You set this up once in ACC.
 
-### 4. Eigene Steam-ID
-Unter **Einstellungen → Fahrer & Kameras** eintragen. Dann wird dein Auto nach dem Laden der Entrylist automatisch ausgewählt.
+### 4. Your Steam ID
+Enter it under **Settings → Drivers & cameras**. Your car is then selected automatically after loading the entry list.
 
-## Report aufnehmen
+## Recording a report
 
-1. Replay in ACC öffnen und **einige Sekunden abspielen** – erst dann meldet ACC die Replay-Zeit.
-2. **Fahrerliste:** Session-ID und Split eingeben → **Entrylist laden** (ohne LFM: **Fahrzeugliste aus ACC-Replay laden**).
-3. **Beteiligte Fahrer:** dich und den gemeldeten Fahrer wählen, bei Bedarf Drittpartei, Cockpit oder Sicht von oben.
-4. **Zeitfenster:** Modus wählen, Replay zum Vorfall spulen, Sekunden davor/danach einstellen.
-5. **Aufnahme:** Plan und Videolänge prüfen, optional erst **Startcheck** oder **Probelauf**, dann **Aufnahme starten** (oder **F9** in ACC). Erneut **F9** bricht die Aufnahme ab.
+1. Open the replay in ACC and **play it for a few seconds** – only then does ACC report the replay time.
+2. **Driver list:** enter session ID and split → **Load entry list** (without LFM: **Load car list from ACC replay**).
+3. **Involved drivers:** select yourself and the reported driver, if needed third party, cockpit or top view.
+4. **Time window:** choose a mode, scrub the replay to the incident, set the seconds before/after.
+5. **Recording:** check the plan and video length, optionally run a **Start check** or **Dry run** first, then **Start recording** (or **F9** in ACC). Pressing **F9** again cancels the recording.
 
-Das Tool holt ACC in den Vordergrund, zeigt die Standings, spielt jede Sicht ab dem Startpunkt ab, steuert OBS und hält das Replay am Ende an.
-Dateiname und **„Ordner öffnen“** erscheinen im Protokoll.
+The tool brings ACC to the front, shows the standings, plays every view from the start point, controls OBS and pauses the replay at the end.
+The file name and **"Open folder"** appear in the log.
 
-## Aufnahme-Modi
+## Recording modes
 
-| Modus | Bedienung | Ergebnis |
+| Mode | How to use | Result |
 |---|---|---|
-| **Einzelner Vorfall** | zum Vorfall spulen, „Aufnahme starten“ oder F9 | Ausschnitt um die aktuelle Replay-Position |
-| **Mehrere Vorfälle** | jeden Vorfall mit F9 markieren | alle Vorfälle nacheinander in einem Video; dicht folgende werden zusammengefasst |
-| **Blaue Flagge** | F9 setzt abwechselnd Rundenstart und -ende, Tempo ×1–×8 wählen | die ganze Runde; die 3-Minuten-Grenze gilt hier nicht |
+| **Single incident** | scrub to the incident, "Start recording" or F9 | clip around the current replay position |
+| **Multiple incidents** | mark each incident with F9 | all incidents one after another in one video; incidents close together are merged |
+| **Blue flag** | F9 alternately sets lap start and end, choose speed ×1–×8 | the whole lap; the 3-minute limit does not apply here |
 
-Bei Blauer Flagge stellt das Tool das Tempo über die Replay-Leiste ein und **immer vor dem Ende des Replays wieder auf ×1** – auch bei Abbruch.
+For a blue flag the tool sets the speed via the replay bar and **always back to ×1 before the replay ends** – also on cancel.
 
-## Gespeicherte Replays
+## Saved replays
 
-Bei einem aus dem Menü geladenen Replay liefert ACC keine Fahrzeugliste und nimmt keine direkten Sprung- und Fokusbefehle an. Das Tool erkennt das und arbeitet dann über die Tastatur:
+For a replay loaded from the menu, ACC sends no car list and does not accept direct jump and focus commands. The tool detects this and then works via the keyboard:
 
-- **Fahrzeuge zuordnen:** in ACC auf das Auto schalten und im Tool bei der Rolle **„Fokus übernehmen“** klicken.
-- **Namen eintragen:** im Namensfeld daneben den Fahrernamen eintippen. Er landet ohne Startnummer im Dateinamen (mit LFM-Entrylist wird der Name aus der Liste übernommen, dann mit Startnummer).
-- **Steuerung:** Replay-Leiste per Pfeiltasten + Enter (−5 s, +5 s, Pause, Tempo). Das Tool blendet die Leiste per Klick ins Bild aus und geht dann von „Play/Pause“ aus nur die nötigen Schritte (Weg über den Rand als Notlösung). Shift + Pfeil rechts schaltet zum nächsten Auto, Shift + Pfeil hoch zum eigenen.
-- Jeder Schritt lässt sich unter **Einstellungen → Replay-Steuerung** testen.
+- **Assign cars:** switch to the car in ACC and click **"Take focus"** next to the role in the tool.
+- **Enter names:** type the driver name in the name field next to it. It goes into the file name without a race number (with an LFM entry list the name is taken from the list, then with the race number).
+- **Control:** replay bar via arrow keys + Enter (−5 s, +5 s, pause, speed). The tool hides the bar with a click into the picture and then takes only the necessary steps from "Play/Pause" (the route via the edge as a fallback). Shift + arrow right switches to the next car, Shift + arrow up to your own.
+- Every step can be tested under **Settings → Replay control**.
 
-Im Replay direkt auf dem Server (vor dem Verlassen der Session) funktioniert alles automatisch über die Broadcasting-API.
+In the replay directly on the server (before leaving the session) everything works automatically via the broadcasting API.
 
-## Einstellungen
+## Settings
 
-Gespeichert unter `%APPDATA%\LFM Report Recorder\config.json`, der Report-Zähler unter `reports.json` im selben Ordner.
+Stored in `%APPDATA%\LFM Report Recorder\config.json`, the report counter in `reports.json` in the same folder.
 
-| Abschnitt | Inhalt |
+| Section | Contents |
 |---|---|
-| ACC Broadcasting | Host, Port, Passwörter, broadcasting.json lesen/schreiben |
-| OBS WebSocket | Verbindung, Szene für Reports, Aufnahmeordner |
-| Dateien & Tastenkürzel | automatisch umbenennen (Vorlagen für Dateiname und Event-Ordner), F9 an/aus, Ton und Einblendung bei F9, Report-Zähler leeren |
-| Fahrer & Kameras | Steam-ID, Kameras für Far Chase, Cockpit und Sicht von oben, F7-Werte (automatisch oder von Hand) |
-| Ablauf & Standings | Vorlauf, Pausen zwischen den Sichten, Dauer der Standings |
-| Replay-Steuerung | Modus (automatisch / Tastatur / API), Tastenabstand, Tests |
+| ACC Broadcasting | host, port, passwords, read/write broadcasting.json |
+| OBS WebSocket | connection, scene for reports, recording folder |
+| Files & hotkeys | automatic renaming (templates for file name and event folder), F9 on/off, sound and overlay on F9, clear report counter |
+| Drivers & cameras | Steam ID, cameras for Far Chase, cockpit and top view, F7 values (automatic or by hand) |
+| Sequence & standings | pre-roll, pauses between views, standings duration |
+| Replay control | mode (automatic / keyboard / API), key gap, tests |
 
-## Probleme und Lösungen
+File name placeholders: `{race}`, `{split}`, `{event}`, `{track}`, `{date}`, `{reported}`, `{me}`, `{involved}`, `{mode}`, `{time}`. The German placeholder names of versions up to 0.10 (`{rennen}`, `{strecke}`, …) still work.
 
-| Problem | Lösung |
+## Troubleshooting
+
+| Problem | Solution |
 |---|---|
-| „ACC meldet noch keine Replay-Zeit“ | Replay in ACC einige Sekunden abspielen |
-| Fahrer im Plan rot markiert | Auto in ACC fokussieren und „Fokus übernehmen“ klicken |
-| Leiste reagiert nicht bei F7/Helicam | wird automatisch gelöst: das Tool bedient die Leiste mit der Verfolgerkamera |
-| F9 ohne Funktion | F9 ist von einem anderen Programm belegt – Hinweis in der App beachten |
-| Pausieren in OBS schlägt fehl | Aufnahme-Encoder in OBS nicht auf „Gleich wie Stream“ stellen |
-| Fehlersuche | im Protokoll „Protokoll kopieren“ und den Text weitergeben |
+| "ACC does not report a replay time yet" | play the replay in ACC for a few seconds |
+| Driver marked red in the plan | focus the car in ACC and click "Take focus" |
+| Bar does not react with F7/Helicam | solved automatically: the tool operates the bar with the chase camera |
+| F9 does nothing | F9 is taken by another program – see the note in the app |
+| Pausing in OBS fails | don't set the recording encoder in OBS to "Same as stream" |
+| Debugging | click "Copy log" in the log and pass the text on |
 
-## Bauen
+## Building
 
-Benötigt: Rust (https://rustup.rs).
+Requires: Rust (https://rustup.rs).
 
 ```bat
 cargo build --release
 ```
 
-oder `build.bat` ausführen. Die EXE liegt danach unter `target\release\lfm-report-recorder.exe` und enthält alles (Icon, Schrift, Logo) – keine Installation nötig.
+or run `build.bat`. The EXE is then at `target\release\lfm-report-recorder.exe` and contains everything (icon, font, logo) – no installation needed.
 
-`cargo test` prüft die Protokolle (ACC-Pakete, OBS-Anmeldung, LFM-Daten) und spielt komplette Aufnahmeabläufe gegen simulierte ACC- und OBS-Server durch.
+`cargo test` checks the protocols (ACC packets, OBS login, LFM data) and plays through complete recording sequences against simulated ACC and OBS servers.
 
-Schrift: Fira Sans (SIL Open Font License, siehe `assets/FiraSans-OFL.txt`). LFM-Logo mit Erlaubnis verwendet.
+Font: Fira Sans (SIL Open Font License, see `assets/FiraSans-OFL.txt`). LFM logo used with permission.
+
+## Disclaimer
+
+This is an independent hobby project. It is **not affiliated with, endorsed by or connected to Low Fuel Motorsport (LFM) or Kunos Simulazioni** in any way. "Low Fuel Motorsport", "LFM", "Assetto Corsa Competizione" and "Kunos Simulazioni" are names and trademarks of their respective owners and are used here only to describe what the tool works with.
+
+The software is provided **"as is", without any warranty**. Use it at your own risk. The author accepts **no responsibility or liability for errors**, incorrect or incomplete recordings, rejected reports, lost data or any other damage resulting from its use. Always check your video against the official LFM guideline before submitting a report.
+
+## License
+
+The source code is licensed under the [MIT License](LICENSE). The bundled Fira Sans font is under the SIL Open Font License; the LFM logo is not covered by the MIT License and is used with permission.

@@ -1,4 +1,4 @@
-//! Optik im LFM-Stil: Dunkelblau #0A141E, Weiß, Akzent Neongrün #A0FF00.
+//! LFM-style look: dark blue #0A141E, white, accent neon green #A0FF00.
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, RichText,
@@ -25,7 +25,7 @@ pub fn bold() -> FontFamily {
 }
 
 pub fn install(ctx: &egui::Context) {
-    // Schrift: Fira Sans (SIL Open Font License, siehe assets/FiraSans-OFL.txt)
+    // Font: Fira Sans (SIL Open Font License, see assets/FiraSans-OFL.txt)
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
         "fira".into(),
@@ -62,7 +62,7 @@ pub fn install(ctx: &egui::Context) {
         v.panel_fill = BG;
         v.window_fill = CARD;
         v.window_stroke = Stroke::new(1.0_f32, LINE);
-        v.extreme_bg_color = BG_DEEP; // Textfelder
+        v.extreme_bg_color = BG_DEEP; // text fields
         v.faint_bg_color = CARD;
         v.code_bg_color = BG_DEEP;
         v.override_text_color = None;
@@ -97,7 +97,7 @@ pub fn install(ctx: &egui::Context) {
     });
 }
 
-/// Abschnitt wie auf den LFM-Grafiken: dunkle Karte mit grüner Kontur und grünem Titel-Label.
+/// Section like on the LFM graphics: dark card with a green outline and a green title label.
 pub fn section<R>(ui: &mut egui::Ui, step: &str, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     Frame::new()
         .fill(CARD)
@@ -113,7 +113,7 @@ pub fn section<R>(ui: &mut egui::Ui, step: &str, title: &str, add: impl FnOnce(&
         .inner
 }
 
-/// Grünes Label mit dunkler Schrift (oben links an einer Karte).
+/// Green label with dark text (top left of a card).
 pub fn tag(ui: &mut egui::Ui, step: &str, title: &str) {
     Frame::new()
         .fill(ACCENT)
@@ -131,22 +131,22 @@ pub fn tag(ui: &mut egui::Ui, step: &str, title: &str) {
         });
 }
 
-/// Kleine Überschrift innerhalb einer Karte.
+/// Small heading inside a card.
 pub fn subhead(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text.to_uppercase()).font(FontId::new(13.0, bold())).color(ACCENT));
 }
 
-/// Erklärender Text in gedämpfter Farbe, bricht immer um.
+/// Explanatory text in a muted color, always wraps.
 pub fn hint(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.add(egui::Label::new(RichText::new(text.into()).color(MUTED).size(13.5)).wrap());
 }
 
-/// Fehlermeldung/Hinweis in einer Farbe, bricht um.
+/// Error message/note in one color, wraps.
 pub fn note(ui: &mut egui::Ui, color: Color32, text: impl Into<String>) {
     ui.add(egui::Label::new(RichText::new(text.into()).color(color)).wrap());
 }
 
-/// Rückmeldung beim Klick: der Knopf „atmet“ kurz (Leuchtrahmen, der sich ausdehnt und verblasst).
+/// Click feedback: the button briefly "breathes" (a glowing outline that expands and fades).
 pub trait Pulse {
     fn pulse(self) -> Self;
     fn pulse_with(self, color: Color32) -> Self;
@@ -167,7 +167,7 @@ impl Pulse for egui::Response {
         if let Some(start) = self.ctx.data(|d| d.get_temp::<f64>(key)) {
             let t = ((now - start) as f32 / DUR).clamp(0.0, 1.0);
             if t < 1.0 {
-                // Ein Atemzug: schnell hell, dann langsam ausklingen
+                // One breath: quickly bright, then slowly fade out
                 let a = (t * std::f32::consts::PI).sin();
                 let grow = 1.0 + 6.0 * t;
                 let painter = self.ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, key));
@@ -188,7 +188,7 @@ impl Pulse for egui::Response {
     }
 }
 
-/// Großer Hauptknopf: grün mit dunkler Schrift.
+/// Large main button: green with dark text.
 pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
     let (fill, fg) = if enabled { (ACCENT, BG) } else { (FIELD, MUTED) };
     ui.add_enabled(
@@ -202,7 +202,7 @@ pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Res
     .pulse_with(TEXT)
 }
 
-/// Knopf für Abbruch/Gefahr.
+/// Button for cancel/danger.
 pub fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(
         egui::Button::new(RichText::new(text.to_uppercase()).font(FontId::new(17.0, bold())).color(TEXT))
@@ -214,7 +214,7 @@ pub fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     .pulse_with(REC)
 }
 
-/// Statusanzeige als Pille: farbiger Punkt + Text.
+/// Status pill: colored dot + text.
 pub fn status_pill(ui: &mut egui::Ui, ok: bool, text: &str) -> egui::Response {
     let color = if ok { ACCENT } else { DANGER };
     Frame::new()
@@ -232,7 +232,7 @@ pub fn status_pill(ui: &mut egui::Ui, ok: bool, text: &str) -> egui::Response {
         .response
 }
 
-/// Feld-Beschriftung über einem Eingabeelement.
+/// Field label above an input.
 pub fn field_label(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(13.0).color(MUTED));
 }
