@@ -1,7 +1,7 @@
-//! Abfrage der Entrylist einer Low-Fuel-Motorsport-Session.
+//! Fetches the entry list of a Low Fuel Motorsport session.
 //!
-//! Endpunkt: GET https://api3.lowfuelmotorsport.com/api/race/{race_id}
-//! Die Teilnehmer pro Split stehen in `splits.participants[split - 1].entries`.
+//! Endpoint: GET https://api3.lowfuelmotorsport.com/api/race/{race_id}
+//! The participants per split are in `splits.participants[split - 1].entries`.
 
 use serde_json::Value;
 
@@ -22,7 +22,7 @@ pub struct LfmDriver {
 impl LfmDriver {
     pub fn display(&self) -> String {
         if self.race_number < 0 {
-            // Nur über den ACC-Fokus bekanntes Fahrzeug
+            // Car only known via the ACC focus
             return self.first_name.clone();
         }
         let mut s = format!("#{} {} {}", self.race_number, self.first_name, self.last_name)
@@ -53,13 +53,13 @@ pub fn fetch_session(race_id: u64, split: i64) -> Result<LfmSession, String> {
         .set("User-Agent", "LFM-Report-Recorder/0.1")
         .timeout(std::time::Duration::from_secs(15))
         .call()
-        .map_err(|e| format!("LFM-Abfrage fehlgeschlagen: {e}"))?
+        .map_err(|e| format!("LFM request failed: {e}"))?
         .into_string()
         .map_err(|e| e.to_string())?;
     if body.trim().is_empty() {
-        return Err(format!("Session {race_id} nicht gefunden"));
+        return Err(format!("Session {race_id} not found"));
     }
-    let v: Value = serde_json::from_str(&body).map_err(|e| format!("Antwort ungültig: {e}"))?;
+    let v: Value = serde_json::from_str(&body).map_err(|e| format!("Invalid response: {e}"))?;
     parse_session(&v, race_id, split)
 }
 
@@ -100,7 +100,7 @@ pub fn parse_session(v: &Value, race_id: u64, split: i64) -> Result<LfmSession, 
         .or_else(|| as_i64(&v["splits"]["splits"]))
         .unwrap_or(1);
 
-    // 1. bevorzugt: splits.participants (Array pro Split oder Objekt mit Split-Schlüssel)
+    // 1. preferred: splits.participants (array per split or object keyed by split)
     let sp = &v["splits"]["participants"];
     let mut drivers = match sp {
         Value::Array(a) => a
@@ -115,7 +115,7 @@ pub fn parse_session(v: &Value, race_id: u64, split: i64) -> Result<LfmSession, 
         _ => Vec::new(),
     };
 
-    // 2. Fallback: participants.entries, nach Split gefiltert
+    // 2. fallback: participants.entries, filtered by split
     if drivers.is_empty() {
         let all = entries_of(&v["participants"]);
         drivers = all
@@ -126,9 +126,9 @@ pub fn parse_session(v: &Value, race_id: u64, split: i64) -> Result<LfmSession, 
 
     if drivers.is_empty() {
         return Err(if split > split_count {
-            format!("Split {split} existiert nicht (Session hat {split_count} Split(s))")
+            format!("Split {split} does not exist (session has {split_count} split(s))")
         } else {
-            "Keine Teilnehmer gefunden".to_string()
+            "No participants found".to_string()
         });
     }
     drivers.sort_by_key(|d| d.race_number);

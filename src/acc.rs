@@ -1,7 +1,7 @@
-//! Client für die ACC Broadcasting API (UDP).
+//! Client for the ACC broadcasting API (UDP).
 //!
-//! Protokoll nach dem offiziellen Kunos-SDK (ksBroadcastingNetwork, Protokollversion 4).
-//! Aktivierung in ACC: Dokumente\Assetto Corsa Competizione\Config\broadcasting.json
+//! Protocol as in the official Kunos SDK (ksBroadcastingNetwork, protocol version 4).
+//! Enabled in ACC via: Documents\Assetto Corsa Competizione\Config\broadcasting.json
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 const PROTOCOL_VERSION: u8 = 4;
 
-// Ausgehende Nachrichten
+// Outgoing messages
 const REGISTER_COMMAND_APPLICATION: u8 = 1;
 const UNREGISTER_COMMAND_APPLICATION: u8 = 9;
 const REQUEST_ENTRY_LIST: u8 = 10;
@@ -24,7 +24,7 @@ const CHANGE_HUD_PAGE: u8 = 49;
 const CHANGE_FOCUS: u8 = 50;
 const INSTANT_REPLAY_REQUEST: u8 = 51;
 
-// Eingehende Nachrichten
+// Incoming messages
 const IN_REGISTRATION_RESULT: u8 = 1;
 const IN_REALTIME_UPDATE: u8 = 2;
 const IN_REALTIME_CAR_UPDATE: u8 = 3;
@@ -51,12 +51,12 @@ pub struct Realtime {
     pub replay_playing: bool,
     pub replay_session_time_ms: f32,
     pub replay_remaining_ms: f32,
-    /// Zeitpunkt, zu dem dieses Update empfangen wurde
+    /// When this update was received
     pub received: Option<Instant>,
 }
 
 impl Realtime {
-    /// Aktuelle Position im Replay (bzw. Sessionzeit, falls kein Replay läuft), in ms.
+    /// Current position in the replay (or the session time if no replay is playing), in ms.
     pub fn current_time_ms(&self) -> f32 {
         if self.replay_playing && self.replay_session_time_ms > 0.0 {
             self.replay_session_time_ms
@@ -73,22 +73,22 @@ pub struct AccState {
     pub readonly: bool,
     pub error: Option<String>,
     pub track_name: String,
-    /// Kamerasets -> Kameras, wie von ACC gemeldet
+    /// Camera sets -> cameras, as reported by ACC
     pub camera_sets: BTreeMap<String, Vec<String>>,
     pub hud_pages: Vec<String>,
     pub cars: BTreeMap<u16, AccCar>,
     pub realtime: Realtime,
     pub last_packet: Option<Instant>,
-    /// Empfangene Pakete je Nachrichtentyp (Diagnose)
+    /// Received packets per message type (diagnostics)
     pub packet_counts: [u32; 8],
-    /// Wie oft die Entry-List bei ACC angefordert wurde (Diagnose)
+    /// How often the entry list was requested from ACC (diagnostics)
     pub entry_list_requests: u32,
-    /// Zuletzt aufgetretener Paketfehler (Diagnose, auch bei bestehender Verbindung)
+    /// Most recent packet error (diagnostics, also while connected)
     pub last_parse_error: Option<String>,
 }
 
 impl AccState {
-    /// Fahrzeuge, für die ACC bereits Startnummer bzw. Fahrer geliefert hat
+    /// Cars for which ACC has already sent a race number or drivers
     pub fn known_cars(&self) -> usize {
         self.cars
             .values()
@@ -114,8 +114,8 @@ pub struct AccConfig {
     pub command_password: String,
 }
 
-/// Verbindung zur ACC Broadcasting API. Ein Hintergrund-Thread empfängt die Pakete
-/// und hält `state` aktuell; Befehle können von jedem Thread gesendet werden.
+/// Connection to the ACC broadcasting API. A background thread receives the packets
+/// and keeps `state` up to date; commands can be sent from any thread.
 pub struct AccClient {
     socket: UdpSocket,
     pub state: Arc<Mutex<AccState>>,
@@ -165,13 +165,13 @@ impl AccClient {
         self.socket
             .send(data)
             .map(|_| ())
-            .map_err(|e| format!("UDP senden: {e}"))
+            .map_err(|e| format!("UDP send: {e}"))
     }
 
     fn connection_id(&self) -> Result<i32, String> {
         let s = self.state.lock_ok();
         if !s.connected {
-            return Err("Nicht mit ACC verbunden".into());
+            return Err("Not connected to ACC".into());
         }
         Ok(s.connection_id)
     }
@@ -203,7 +203,7 @@ impl AccClient {
         self.send(&b)
     }
 
-    /// Startet ein Instant Replay ab `start_ms` (Sessionzeit) für `duration_ms`.
+    /// Starts an instant replay from `start_ms` (session time) for `duration_ms`.
     pub fn instant_replay(
         &self,
         start_ms: f32,
@@ -232,7 +232,7 @@ impl AccClient {
         let mut last_register = Instant::now();
         let mut last_entry_request = Instant::now() - Duration::from_secs(10);
         while !self.stop.load(Ordering::SeqCst) {
-            // Solange keine Verbindung besteht, Registrierung alle 2 s wiederholen (ACC evtl. noch nicht gestartet)
+            // While not connected, repeat the registration every 2 s (ACC may not have started yet)
             if !self.state.lock_ok().connected && last_register.elapsed() > Duration::from_secs(2) {
                 let _ = self.send(&self.register_packet);
                 last_register = Instant::now();
@@ -245,17 +245,17 @@ impl AccClient {
                     let need_entry_list = match handle_packet(&buf[..n], &mut st) {
                         Ok(need) => need,
                         Err(e) => {
-                            st.last_parse_error = Some(format!("Typ {}: {e}", buf[0]));
+                            st.last_parse_error = Some(format!("type {}: {e}", buf[0]));
                             if !st.connected {
-                                st.error = Some(format!("Paketfehler: {e}"));
+                                st.error = Some(format!("Packet error: {e}"));
                             }
                             false
                         }
                     };
                     let just_connected = !was_connected && st.connected;
                     let id = st.connection_id;
-                    // Wie im SDK: Entry-List erneut anfordern, wenn Car-Updates für unbekannte Fahrzeuge
-                    // kommen (max. 1× pro Sekunde). In Replays ist die Liste beim Verbinden oft noch leer.
+                    // As in the SDK: request the entry list again when car updates arrive for unknown cars
+                    // (max. once per second). In replays the list is often still empty when connecting.
                     let request_entries = st.connected
                         && (just_connected
                             || (need_entry_list && last_entry_request.elapsed() > Duration::from_secs(1)));
@@ -275,22 +275,22 @@ impl AccClient {
                     if e.kind() == std::io::ErrorKind::WouldBlock
                         || e.kind() == std::io::ErrorKind::TimedOut => {}
                 Err(e) => {
-                    // Unter Windows liefert recv bei ICMP "port unreachable" einen Fehler (ACC nicht offen)
+                    // On Windows recv returns an error on ICMP "port unreachable" (ACC not open)
                     let mut st = self.state.lock_ok();
                     if !st.connected {
-                        st.error = Some(format!("Keine Antwort von ACC ({e})"));
+                        st.error = Some(format!("No response from ACC ({e})"));
                     }
                     drop(st);
                     thread::sleep(Duration::from_millis(300));
                 }
             }
-            // Verbindung als getrennt betrachten, wenn länger nichts kam
+            // Treat the connection as lost if nothing arrived for a while
             let mut st = self.state.lock_ok();
             if st.connected {
                 if let Some(t) = st.last_packet {
                     if t.elapsed() > Duration::from_secs(5) {
                         st.connected = false;
-                        st.error = Some("Verbindung zu ACC verloren (keine Daten seit 5 s)".into());
+                        st.error = Some("Lost connection to ACC (no data for 5 s)".into());
                     }
                 }
             }
@@ -299,7 +299,7 @@ impl AccClient {
 }
 
 // ---------------------------------------------------------------------------
-// Nachrichten bauen
+// Building messages
 // ---------------------------------------------------------------------------
 
 fn write_string(b: &mut Vec<u8>, s: &str) {
@@ -372,7 +372,7 @@ pub fn build_instant_replay(
 }
 
 // ---------------------------------------------------------------------------
-// Nachrichten lesen
+// Reading messages
 // ---------------------------------------------------------------------------
 
 struct Reader<'a>(Cursor<&'a [u8]>);
@@ -406,7 +406,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Verarbeitet ein Paket. Rückgabe `true`, wenn die Entry-List neu angefordert werden sollte.
+/// Processes a packet. Returns `true` if the entry list should be requested again.
 pub fn handle_packet(data: &[u8], st: &mut AccState) -> Result<bool, String> {
     let mut r = Reader(Cursor::new(data));
     let kind = r.u8()?;
@@ -425,13 +425,13 @@ pub fn handle_packet(data: &[u8], st: &mut AccState) -> Result<bool, String> {
                 st.connection_id = connection_id;
                 st.readonly = readonly;
                 st.error = if readonly {
-                    Some("Verbunden, aber nur lesend – commandPassword prüfen".into())
+                    Some("Connected, but read-only – check commandPassword".into())
                 } else {
                     None
                 };
             } else {
                 st.connected = false;
-                st.error = Some(format!("ACC hat die Registrierung abgelehnt: {err}"));
+                st.error = Some(format!("ACC rejected the registration: {err}"));
             }
         }
         IN_REALTIME_UPDATE => {
@@ -470,7 +470,7 @@ pub fn handle_packet(data: &[u8], st: &mut AccState) -> Result<bool, String> {
             for _ in 0..count {
                 indices.push(r.u16()?);
             }
-            // Fahrzeuge, die nicht mehr in der Liste sind, entfernen
+            // Remove cars that are no longer in the list
             st.cars.retain(|k, _| indices.contains(k));
             for i in indices {
                 st.cars.entry(i).or_insert_with(|| AccCar {
@@ -534,13 +534,13 @@ pub fn handle_packet(data: &[u8], st: &mut AccState) -> Result<bool, String> {
             let car_index = r.u16()?;
             let _driver_index = r.u16()?;
             let driver_count = r.u8()?;
-            // Rest (Position, Runden, Zeiten) wird nicht benötigt
+            // The rest (position, laps, times) is not needed
             need_entry_list = match st.cars.get(&car_index) {
                 None => true,
                 Some(c) => c.drivers.len() != driver_count as usize,
             };
         }
-        _ => {} // Broadcasting-Events werden nicht benötigt
+        _ => {} // Broadcasting events are not needed
     }
     Ok(need_entry_list)
 }
@@ -557,7 +557,7 @@ pub fn broadcasting_json_path() -> Option<PathBuf> {
     })
 }
 
-/// ACC speichert seine JSON-Dateien meist als UTF-16 LE.
+/// ACC usually stores its JSON files as UTF-16 LE.
 fn decode_acc_json(bytes: &[u8]) -> String {
     let utf16 = bytes.len() >= 2
         && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || bytes.iter().skip(1).step_by(2).take(8).all(|b| *b == 0));
@@ -582,7 +582,7 @@ pub struct BroadcastingJson {
 }
 
 pub fn read_broadcasting_json() -> Result<BroadcastingJson, String> {
-    let path = broadcasting_json_path().ok_or("Dokumente-Ordner nicht gefunden")?;
+    let path = broadcasting_json_path().ok_or("Documents folder not found")?;
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let text = decode_acc_json(&bytes);
     let v: serde_json::Value =
@@ -594,9 +594,9 @@ pub fn read_broadcasting_json() -> Result<BroadcastingJson, String> {
     })
 }
 
-/// Schreibt eine broadcasting.json (UTF-16 LE wie von ACC erwartet). ACC muss danach neu gestartet werden.
+/// Writes a broadcasting.json (UTF-16 LE as ACC expects). ACC must be restarted afterwards.
 pub fn write_broadcasting_json(cfg: &BroadcastingJson) -> Result<PathBuf, String> {
-    let path = broadcasting_json_path().ok_or("Dokumente-Ordner nicht gefunden")?;
+    let path = broadcasting_json_path().ok_or("Documents folder not found")?;
     let json = serde_json::json!({
         "updListenerPort": cfg.port,
         "connectionPassword": cfg.connection_password,
@@ -610,12 +610,12 @@ pub fn write_broadcasting_json(cfg: &BroadcastingJson) -> Result<PathBuf, String
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    // Das Original nur einmal sichern: ein vorhandenes Backup wird nie überschrieben,
-    // sonst wäre es nach dem zweiten Schreiben verloren
+    // Back up the original only once: an existing backup is never overwritten,
+    // otherwise it would be lost after the second write
     let backup = path.with_extension("json.bak");
     if path.exists() && !backup.exists() {
         std::fs::copy(&path, &backup)
-            .map_err(|e| format!("Backup {} konnte nicht angelegt werden: {e}", backup.display()))?;
+            .map_err(|e| format!("Could not create backup {}: {e}", backup.display()))?;
     }
     std::fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
@@ -675,7 +675,7 @@ mod tests {
         p.push(1);
         p.extend_from_slice(&60000f32.to_le_bytes());
         p.extend_from_slice(&5000f32.to_le_bytes());
-        p.extend_from_slice(&[0u8; 40]); // Rest wird ignoriert
+        p.extend_from_slice(&[0u8; 40]); // the rest is ignored
         handle_packet(&p, &mut st).unwrap();
         assert!(st.realtime.replay_playing);
         assert_eq!(st.realtime.current_time_ms(), 60000.0);

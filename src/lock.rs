@@ -1,10 +1,10 @@
-//! Mutex-Zugriff, der nach einem Absturz in einem anderen Thread weiterarbeitet.
+//! Mutex access that keeps working after a crash in another thread.
 
 use std::sync::{Mutex, MutexGuard};
 
 pub trait LockExt<T> {
-    /// Wie `lock().unwrap()`, aber ohne Folgeabsturz, falls ein anderer Thread beim Halten
-    /// der Sperre abgestürzt ist (die Daten sind dann trotzdem brauchbar).
+    /// Like `lock().unwrap()`, but without a follow-up crash if another thread panicked while
+    /// holding the lock (the data is still usable then).
     fn lock_ok(&self) -> MutexGuard<'_, T>;
 }
 

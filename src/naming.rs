@@ -1,48 +1,48 @@
-//! Dateiname und Event-Ordner der fertigen Aufnahme aus einer Vorlage mit Platzhaltern.
+//! File name and event folder of the finished recording from a template with placeholders.
 
 use crate::config::RecordMode;
 
-/// Standard-Vorlage für den Dateinamen (ohne Endung)
-pub const DEFAULT_FILE_TEMPLATE: &str = "Report_{rennen}_{split}_{beteiligte}_{modus}_{zeit}";
-/// Standard-Vorlage für den Unterordner pro Event (leer = kein Unterordner)
-pub const DEFAULT_FOLDER_TEMPLATE: &str = "{datum}_{event}_{strecke}";
+/// Default template for the file name (without extension)
+pub const DEFAULT_FILE_TEMPLATE: &str = "Report_{race}_{split}_{involved}_{mode}_{time}";
+/// Default template for the subfolder per event (empty = no subfolder)
+pub const DEFAULT_FOLDER_TEMPLATE: &str = "{date}_{event}_{track}";
 
-/// Platzhalter mit Erklärung (für die Einstellungen)
+/// Placeholders with an explanation (for the settings)
 pub const PLACEHOLDERS: &[(&str, &str)] = &[
-    ("{rennen}", "LFM-Session-ID"),
-    ("{split}", "Split, z. B. S1"),
-    ("{event}", "Event-Name aus LFM"),
-    ("{strecke}", "Strecke"),
-    ("{datum}", "Renndatum (JJJJ-MM-TT)"),
-    ("{gemeldet}", "gemeldeter Fahrer, z. B. Nr44-Mustermann"),
-    ("{ich}", "eigenes Fahrzeug"),
-    ("{beteiligte}", "gemeldeter Fahrer vs. zweiter Beteiligter"),
-    ("{modus}", "BlaueFlagge / 3Vorfaelle (leer beim Einzelvorfall)"),
-    ("{zeit}", "Replay-Zeit des Vorfalls, z. B. 07-18"),
+    ("{race}", "LFM session ID"),
+    ("{split}", "split, e.g. S1"),
+    ("{event}", "event name from LFM"),
+    ("{track}", "track"),
+    ("{date}", "race date (YYYY-MM-DD)"),
+    ("{reported}", "reported driver, e.g. No44-Doe"),
+    ("{me}", "own car"),
+    ("{involved}", "reported driver vs. second involved driver"),
+    ("{mode}", "BlueFlag / 3Incidents (empty for a single incident)"),
+    ("{time}", "replay time of the incident, e.g. 07-18"),
 ];
 
-/// Alles, was in einen Namen einfließen kann. Fehlende Werte lassen den Platzhalter einfach weg.
+/// Everything that can go into a name. Missing values simply drop the placeholder.
 #[derive(Clone, Debug, Default)]
 pub struct NameInfo {
     pub race_id: Option<u64>,
     pub split: Option<i64>,
     pub event: String,
     pub track: String,
-    /// JJJJ-MM-TT
+    /// YYYY-MM-DD
     pub date: String,
-    /// (Startnummer, Name); Startnummer 0 = nur der Name
+    /// (race number, name); race number 0 = just the name
     pub reported: Option<(i32, String)>,
     pub me: Option<(i32, String)>,
-    /// Gegenpart des Gemeldeten: als Drittpartei der zweite Beteiligte, sonst ich
+    /// Counterpart of the reported driver: as a third party the second involved driver, otherwise me
     pub other: Option<(i32, String)>,
     pub mode: RecordMode,
     pub incidents: usize,
-    /// Replay-Zeit des Vorfalls (s)
+    /// Replay time of the incident (s)
     pub time_s: Option<u64>,
 }
 
 impl NameInfo {
-    /// Beispielwerte für die Vorschau in den Einstellungen
+    /// Sample values for the preview in the settings
     pub fn example() -> NameInfo {
         NameInfo {
             race_id: Some(352579),
@@ -50,9 +50,9 @@ impl NameInfo {
             event: "GT3 Sprint Series".into(),
             track: "Monza".into(),
             date: "2026-12-07".into(),
-            reported: Some((44, "Mustermann".into())),
-            me: Some((12, "Beispiel".into())),
-            other: Some((12, "Beispiel".into())),
+            reported: Some((44, "Doe".into())),
+            me: Some((12, "Example".into())),
+            other: Some((12, "Example".into())),
             mode: RecordMode::Single,
             incidents: 1,
             time_s: Some(438),
@@ -62,41 +62,43 @@ impl NameInfo {
 
 fn driver(d: &Option<(i32, String)>) -> String {
     match d {
-        // Name ohne Startnummer (von Hand eingetragen, ohne LFM-Entrylist)
+        // Name without race number (typed by hand, without an LFM entry list)
         Some((0, name)) => name.trim().to_string(),
-        // Ohne Startnummer (nur über „Fokus übernehmen“ zugeordnet): ACC-Fahrzeugindex = -Nummer - 1
-        Some((rn, _)) if *rn < 0 => format!("Auto{}", -rn - 1),
-        Some((rn, name)) if !name.trim().is_empty() => format!("Nr{rn}-{}", name.trim()),
-        Some((rn, _)) => format!("Nr{rn}"),
+        // Without race number (only assigned via "Take focus"): ACC car index = -number - 1
+        Some((rn, _)) if *rn < 0 => format!("Car{}", -rn - 1),
+        Some((rn, name)) if !name.trim().is_empty() => format!("No{rn}-{}", name.trim()),
+        Some((rn, _)) => format!("No{rn}"),
         None => String::new(),
     }
 }
 
+/// Value of a placeholder. The German names of earlier versions ({rennen}, {strecke}, …) still work,
+/// so templates saved with an older version keep rendering.
 fn value(key: &str, i: &NameInfo) -> Option<String> {
     Some(match key {
-        "rennen" => i.race_id.filter(|r| *r != 0).map(|r| r.to_string()).unwrap_or_default(),
+        "race" | "rennen" => i.race_id.filter(|r| *r != 0).map(|r| r.to_string()).unwrap_or_default(),
         "split" => i.split.filter(|s| *s > 0).map(|s| format!("S{s}")).unwrap_or_default(),
         "event" => i.event.clone(),
-        "strecke" => i.track.clone(),
-        "datum" => i.date.clone(),
-        "gemeldet" => driver(&i.reported),
-        "ich" => driver(&i.me),
-        "beteiligte" => match (driver(&i.reported), driver(&i.other)) {
+        "track" | "strecke" => i.track.clone(),
+        "date" | "datum" => i.date.clone(),
+        "reported" | "gemeldet" => driver(&i.reported),
+        "me" | "ich" => driver(&i.me),
+        "involved" | "beteiligte" => match (driver(&i.reported), driver(&i.other)) {
             (a, b) if !a.is_empty() && !b.is_empty() => format!("{a}_vs_{b}"),
             (a, b) => format!("{a}{b}"),
         },
-        "modus" => match i.mode {
-            RecordMode::Blue => "BlaueFlagge".into(),
-            RecordMode::Multi => format!("{}Vorfaelle", i.incidents),
+        "mode" | "modus" => match i.mode {
+            RecordMode::Blue => "BlueFlag".into(),
+            RecordMode::Multi => format!("{}Incidents", i.incidents),
             RecordMode::Single => String::new(),
         },
-        "zeit" => i.time_s.map(|s| format!("{:02}-{:02}", s / 60, s % 60)).unwrap_or_default(),
+        "time" | "zeit" => i.time_s.map(|s| format!("{:02}-{:02}", s / 60, s % 60)).unwrap_or_default(),
         _ => return None,
     })
 }
 
-/// Ersetzt die Platzhalter und macht daraus einen sicheren Windows-Dateinamen.
-/// Unbekannte Platzhalter bleiben als Text stehen (die Vorschau zeigt das).
+/// Replaces the placeholders and turns the result into a safe Windows file name.
+/// Unknown placeholders stay as text (the preview shows that).
 pub fn render(template: &str, info: &NameInfo) -> String {
     let mut out = String::new();
     let mut rest = template;
@@ -122,11 +124,11 @@ pub fn render(template: &str, info: &NameInfo) -> String {
     sanitize(&out)
 }
 
-/// Höchstlänge eines Namensteils (Zeichen); Windows erlaubt 255, der ganze Pfad sollte unter 260 bleiben
+/// Maximum length of a name part (characters); Windows allows 255, the whole path should stay below 260
 const MAX_LEN: usize = 100;
 
-/// Sicherer Datei-/Ordnername für Windows: keine verbotenen Zeichen, keine Leerzeichen,
-/// keine doppelten oder hängenden Trenner, keine reservierten Gerätenamen, begrenzte Länge.
+/// Safe file/folder name for Windows: no forbidden characters, no spaces,
+/// no doubled or trailing separators, no reserved device names, limited length.
 pub fn sanitize(s: &str) -> String {
     let mapped: String = s
         .chars()
@@ -137,8 +139,8 @@ pub fn sanitize(s: &str) -> String {
             c => c,
         })
         .collect();
-    // Trenner zusammenfassen: eine Folge aus „_“ und „-“ wird zu „_“, wenn ein „_“ darin ist, sonst zu „-“;
-    // Trenner am Anfang und Ende fallen weg (z. B. bei leeren Platzhaltern)
+    // Merge separators: a run of "_" and "-" becomes "_" if it contains a "_", otherwise "-";
+    // separators at the start and end are dropped (e.g. for empty placeholders)
     let mut out = String::with_capacity(mapped.len());
     let mut pending: Option<char> = None;
     for c in mapped.chars() {
@@ -167,7 +169,7 @@ pub fn sanitize(s: &str) -> String {
     out
 }
 
-/// Heutiges Datum (Ortszeit) als JJJJ-MM-TT – Ersatz, wenn LFM kein Renndatum liefert
+/// Today's date (local time) as YYYY-MM-DD – fallback if LFM provides no race date
 #[cfg(windows)]
 pub fn today() -> String {
     use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -176,7 +178,7 @@ pub fn today() -> String {
     format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
 }
 
-/// Heutiges Datum (UTC) als JJJJ-MM-TT – Ersatz, wenn LFM kein Renndatum liefert
+/// Today's date (UTC) as YYYY-MM-DD – fallback if LFM provides no race date
 #[cfg(not(windows))]
 pub fn today() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -184,7 +186,7 @@ pub fn today() -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// Tage seit 1970-01-01 → (Jahr, Monat, Tag), nach H. Hinnant
+/// Days since 1970-01-01 → (year, month, day), after H. Hinnant
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
@@ -204,31 +206,34 @@ mod tests {
     #[test]
     fn default_templates() {
         let i = NameInfo::example();
-        assert_eq!(render(DEFAULT_FILE_TEMPLATE, &i), "Report_352579_S1_Nr44-Mustermann_vs_Nr12-Beispiel_07-18");
+        assert_eq!(render(DEFAULT_FILE_TEMPLATE, &i), "Report_352579_S1_No44-Doe_vs_No12-Example_07-18");
         assert_eq!(render(DEFAULT_FOLDER_TEMPLATE, &i), "2026-12-07_GT3-Sprint-Series_Monza");
     }
 
     #[test]
     fn missing_values_leave_no_gaps() {
         let i = NameInfo { reported: Some((7, String::new())), time_s: Some(65), mode: RecordMode::Blue, ..Default::default() };
-        assert_eq!(render(DEFAULT_FILE_TEMPLATE, &i), "Report_Nr7_BlaueFlagge_01-05");
+        assert_eq!(render(DEFAULT_FILE_TEMPLATE, &i), "Report_No7_BlueFlag_01-05");
         assert_eq!(render(DEFAULT_FOLDER_TEMPLATE, &NameInfo::default()), "");
-        // nur über „Fokus übernehmen“ zugeordnet: keine Startnummer, ACC-Index 4
-        let f = NameInfo { reported: Some((-5, "Fahrzeug ACC-Index 4".into())), other: Some((-1, String::new())), ..Default::default() };
-        assert_eq!(render("{beteiligte}", &f), "Auto4_vs_Auto0");
-        // von Hand eingetragene Namen: mit LFM samt Nummer, ohne nur der Name
-        let h = NameInfo { reported: Some((44, "Max Mustermann".into())), other: Some((0, "Erika Muster".into())), ..Default::default() };
-        assert_eq!(render("{beteiligte}", &h), "Nr44-Max-Mustermann_vs_Erika-Muster");
+        // only assigned via "Take focus": no race number, ACC index 4
+        let f = NameInfo { reported: Some((-5, "Car ACC index 4".into())), other: Some((-1, String::new())), ..Default::default() };
+        assert_eq!(render("{involved}", &f), "Car4_vs_Car0");
+        // names typed by hand: with LFM including the number, without it just the name
+        let h = NameInfo { reported: Some((44, "John Doe".into())), other: Some((0, "Jane Example".into())), ..Default::default() };
+        assert_eq!(render("{involved}", &h), "No44-John-Doe_vs_Jane-Example");
         let m = NameInfo { mode: RecordMode::Multi, incidents: 3, ..Default::default() };
-        assert_eq!(render("{modus}", &m), "3Vorfaelle");
+        assert_eq!(render("{mode}", &m), "3Incidents");
+        // German placeholder names from earlier versions still work
+        assert_eq!(render("Report_{rennen}_{split}_{beteiligte}_{modus}_{zeit}", &NameInfo::example()), render(DEFAULT_FILE_TEMPLATE, &NameInfo::example()));
+        assert_eq!(render("{datum}_{event}_{strecke}", &NameInfo::example()), render(DEFAULT_FOLDER_TEMPLATE, &NameInfo::example()));
     }
 
     #[test]
     fn unknown_placeholders_and_unsafe_chars() {
         let i = NameInfo { event: "LFM: Pro/Am \"Cup\" #3".into(), ..Default::default() };
-        assert_eq!(render("{event}_{gibtsnicht}", &i), "LFM_Pro_Am_Cup_3_{gibtsnicht}");
+        assert_eq!(render("{event}_{doesnotexist}", &i), "LFM_Pro_Am_Cup_3_{doesnotexist}");
         assert_eq!(render("{EVENT}", &i), "LFM_Pro_Am_Cup_3");
-        assert_eq!(sanitize("  ..Rennen.. "), "Rennen");
+        assert_eq!(sanitize("  ..Race.. "), "Race");
         assert_eq!(sanitize("a -- b"), "a-b");
         assert_eq!(sanitize("CON"), "CON_");
         assert_eq!(sanitize("com1.txt"), "com1.txt_");

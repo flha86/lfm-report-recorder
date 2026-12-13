@@ -1,5 +1,5 @@
-//! Minimaler Client für obs-websocket v5 (in OBS 28+ eingebaut).
-//! OBS: Werkzeuge → WebSocket-Server-Einstellungen → aktivieren (Standard-Port 4455).
+//! Minimal client for obs-websocket v5 (built into OBS 28+).
+//! OBS: Tools → WebSocket Server Settings → enable (default port 4455).
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -32,14 +32,14 @@ impl Obs {
                         .and_then(|mut a| a.next())
                         .ok_or(())
                 })
-                .map_err(|_| format!("Ungültige OBS-Adresse {addr}"))?,
+                .map_err(|_| format!("Invalid OBS address {addr}"))?,
             Duration::from_secs(3),
         )
-        .map_err(|e| format!("OBS nicht erreichbar ({addr}): {e} – WebSocket-Server in OBS aktiviert?"))?;
+        .map_err(|e| format!("OBS not reachable ({addr}): {e} – is the WebSocket server enabled in OBS?"))?;
         stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
         let url = format!("ws://{addr}");
         let (ws, _) = tungstenite::client(url.as_str(), stream)
-            .map_err(|e| format!("OBS WebSocket-Handshake: {e}"))?;
+            .map_err(|e| format!("OBS WebSocket handshake: {e}"))?;
         let mut obs = Obs { ws, next_id: 1 };
 
         // Hello (op 0)
@@ -47,7 +47,7 @@ impl Obs {
         let mut identify = json!({"rpcVersion": 1, "eventSubscriptions": 0});
         if let Some(auth) = hello["d"].get("authentication") {
             if password.is_empty() {
-                return Err("OBS verlangt ein Passwort (WebSocket-Einstellungen)".into());
+                return Err("OBS requires a password (WebSocket settings)".into());
             }
             let challenge = auth["challenge"].as_str().unwrap_or("");
             let salt = auth["salt"].as_str().unwrap_or("");
@@ -55,25 +55,25 @@ impl Obs {
         }
         obs.send(json!({"op": 1, "d": identify}))?;
         obs.read_op(2)
-            .map_err(|e| format!("OBS-Anmeldung fehlgeschlagen (Passwort?): {e}"))?;
+            .map_err(|e| format!("OBS login failed (password?): {e}"))?;
         Ok(obs)
     }
 
     fn send(&mut self, v: Value) -> Result<(), String> {
         self.ws
             .send(Message::Text(v.to_string()))
-            .map_err(|e| format!("OBS senden: {e}"))
+            .map_err(|e| format!("OBS send: {e}"))
     }
 
     fn read_op(&mut self, op: u64) -> Result<Value, String> {
         loop {
-            let msg = self.ws.read().map_err(|e| format!("OBS lesen: {e}"))?;
+            let msg = self.ws.read().map_err(|e| format!("OBS read: {e}"))?;
             let text = match msg {
                 Message::Text(t) => t.to_string(),
                 Message::Binary(b) => String::from_utf8_lossy(&b).into_owned(),
                 Message::Close(c) => {
                     return Err(format!(
-                        "OBS hat die Verbindung geschlossen{}",
+                        "OBS closed the connection{}",
                         c.map(|c| format!(": {}", c.reason)).unwrap_or_default()
                     ));
                 }
@@ -86,7 +86,7 @@ impl Obs {
         }
     }
 
-    /// Sendet einen Request und liefert `responseData` zurück.
+    /// Sends a request and returns `responseData`.
     pub fn request(&mut self, kind: &str, data: Option<Value>) -> Result<Value, String> {
         let id = self.next_id.to_string();
         self.next_id += 1;
@@ -105,7 +105,7 @@ impl Obs {
                 return Ok(v["d"]["responseData"].clone());
             }
             return Err(format!(
-                "OBS {kind}: Fehler {} {}",
+                "OBS {kind}: error {} {}",
                 status["code"],
                 status["comment"].as_str().unwrap_or("")
             ));
@@ -124,14 +124,14 @@ impl Obs {
         self.request("SetCurrentProgramScene", Some(json!({"sceneName": name}))).map(|_| ())
     }
 
-    /// Szenenliste, aktuelle Szene und Aufnahmeordner (für den OBS-Check)
+    /// Scene list, current scene and recording folder (for the OBS check)
     pub fn info(&mut self) -> Result<(Vec<String>, String, String), String> {
         let list = self.request("GetSceneList", None)?;
         let mut scenes: Vec<String> = list["scenes"]
             .as_array()
             .map(|a| a.iter().filter_map(|s| s["sceneName"].as_str().map(|x| x.to_string())).collect())
             .unwrap_or_default();
-        scenes.reverse(); // OBS liefert von unten nach oben
+        scenes.reverse(); // OBS returns them bottom to top
         let current = list["currentProgramSceneName"].as_str().unwrap_or("").to_string();
         let dir = self
             .request("GetRecordDirectory", None)
@@ -150,7 +150,7 @@ impl Obs {
     pub fn resume_record(&mut self) -> Result<(), String> {
         self.request("ResumeRecord", None).map(|_| ())
     }
-    /// Beendet die Aufnahme und gibt den Dateipfad zurück.
+    /// Stops the recording and returns the file path.
     pub fn stop_record(&mut self) -> Result<String, String> {
         let r = self.request("StopRecord", None)?;
         Ok(r["outputPath"].as_str().unwrap_or("").to_string())
@@ -162,7 +162,7 @@ mod tests {
     use super::*;
     #[test]
     fn auth_matches_reference() {
-        // Beispielwerte aus der obs-websocket-Protokolldokumentation
+        // Example values from the obs-websocket protocol documentation
         let a = auth_string(
             "supersecretpassword",
             "lM1GncleQOaCu9lT1yeUZhFYnqhsLLP1G5lAGo3ixaI=",

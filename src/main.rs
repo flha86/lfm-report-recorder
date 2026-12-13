@@ -35,7 +35,7 @@ fn main() -> eframe::Result<()> {
     let mut size = [1040.0, 880.0];
     #[cfg(debug_assertions)]
     if let Some(h) = std::env::var("LFMRR_H").ok().and_then(|h| h.parse().ok()) {
-        size[1] = h; // nur für Screenshots im Debug-Build
+        size[1] = h; // only for screenshots in the debug build
     }
     #[cfg(debug_assertions)]
     if let Some(w) = std::env::var("LFMRR_W").ok().and_then(|w| w.parse().ok()) {
@@ -84,14 +84,14 @@ struct App {
     session: Option<LfmSession>,
     lfm_status: String,
     lfm_rx: Option<Receiver<Result<LfmSession, String>>>,
-    /// Fahrzeugliste aus ACC angefordert – wird nach kurzer Wartezeit übernommen
+    /// Car list requested from ACC – taken over after a short wait
     acc_list_pending: Option<Instant>,
     acc_list_last_request: Instant,
-    /// Manuelle Zuordnung Startnummer -> ACC-Fahrzeugindex (über den Fokus in ACC)
+    /// Manual mapping race number -> ACC car index (via the focus in ACC)
     manual_map: HashMap<i32, u16>,
-    /// Wartet auf einen Tastendruck für die Play/Pause-Belegung
+    /// Waiting for a key press to bind Play/Pause
     capturing_key: bool,
-    /// Ergebnis des letzten Replay-Tests (Diagnose)
+    /// Result of the last replay test (diagnostics)
     test_result: Arc<std::sync::Mutex<String>>,
     test_focus_idx: i32,
 
@@ -99,8 +99,8 @@ struct App {
     reported: Option<i32>,
     third_party: bool,
     involved_other: Option<i32>,
-    /// Fahrernamen für den Dateinamen: [ich, gemeldet, zweiter Beteiligter]
-    /// (mit LFM aus der Entrylist gewählt, sonst von Hand eingegeben)
+    /// Driver names for the file name: [me, reported, second involved driver]
+    /// (picked from the entry list with LFM, otherwise typed in by hand)
     names: [String; 3],
     extra: Vec<(i32, Role)>,
     cockpit_views: bool,
@@ -111,26 +111,26 @@ struct App {
     obs_scenes: Vec<String>,
     obs_current_scene: String,
     obs_dir: String,
-    /// Startcheck ohne Aufnahme (Knopf „Startcheck“)
+    /// Start check without recording ("Start check" button)
     check_rx: Option<Receiver<Vec<preflight::CheckItem>>>,
     check_result: Option<Vec<preflight::CheckItem>>,
 
-    /// Mehrere Vorfälle: Replay-Zeitpunkte (ms)
+    /// Multiple incidents: replay timestamps (ms)
     markers: Vec<f32>,
-    /// Blaue Flagge: Start/Ende der Runde (ms)
+    /// Blue flag: start/end of the lap (ms)
     blue_start: Option<f32>,
     blue_end: Option<f32>,
     f9_rx: Option<Receiver<()>>,
     f9_status: String,
     f9_pending: u32,
-    /// Rückmeldung zu F9/Markierungen: Zeitpunkt, Text, Erfolg, per Tastenkürzel ausgelöst
+    /// Feedback for F9/markers: time, text, success, triggered by hotkey
     f9_flash: Option<(Instant, String, bool, bool)>,
     history: Vec<ReportEntry>,
-    /// Wird nach erfolgreicher Aufnahme in die Historie übernommen
+    /// Added to the history after a successful recording
     pending_report: Option<ReportEntry>,
 
     job: Option<Job>,
-    /// Ende des aktuellen Jobs schon gemeldet (Ton/Einblendung „Aufnahme beendet“)
+    /// End of the current job already announced (sound/overlay "Recording finished")
     job_notified: bool,
     tab: Tab,
     logo: egui::TextureHandle,
@@ -189,15 +189,16 @@ impl App {
             tab: Tab::Record,
             logo,
         };
-        // Nur für Screenshots im Debug-Build: Beispieldaten und Start-Reiter per Umgebungsvariable
+        // Only for screenshots in the debug build: sample data and start tab via environment variables
         #[cfg(debug_assertions)]
         if std::env::var("LFMRR_DEMO").is_ok() {
-            let mut sess = LfmSession { event_name: "Demo".into(), split: 1, split_count: 1, ..Default::default() };
-            for (rn, f, l) in [(17, "Florian", "Hammerl"), (44, "Max", "Mustermann"), (9, "Erika", "Beispiel")] {
+            let mut sess = LfmSession { race_id: 352579, event_name: "GT3 Sprint Series".into(), track_name: "Monza".into(), race_date: "2026-12-07 19:00:00".into(), split: 1, split_count: 1, ..Default::default() };
+            for (rn, f, l) in [(17, "Alex", "Rider"), (44, "John", "Doe"), (9, "Jane", "Example")] {
                 sess.drivers.push(LfmDriver { race_number: rn, first_name: f.into(), last_name: l.into(), car_class: "GT3".into(), ..Default::default() });
             }
             app.manual_map.insert(17, 7);
             app.manual_map.insert(44, 4);
+            app.names = ["Alex Rider".into(), "John Doe".into(), String::new()];
             app.me = Some(17);
             app.reported = Some(44);
             app.cockpit_views = true;
@@ -222,7 +223,7 @@ impl App {
         }
         #[cfg(debug_assertions)]
         if std::env::var("LFMRR_TOAST").is_ok() {
-            app.f9_flash = Some((Instant::now() + Duration::from_secs(30), "Vorfall 2 markiert · 14:05.9".into(), true, true));
+            app.f9_flash = Some((Instant::now() + Duration::from_secs(30), "Incident 2 marked · 14:05.9".into(), true, true));
         }
         #[cfg(debug_assertions)]
         if let Ok(t) = std::env::var("LFMRR_TAB") {
@@ -242,6 +243,11 @@ impl App {
                 Err(e) => app.f9_status = e,
             }
         }
+        // Screenshots in the debug build: no "hotkeys only on Windows" warning
+        #[cfg(debug_assertions)]
+        if std::env::var("LFMRR_DEMO").is_ok() {
+            app.f9_status.clear();
+        }
         app.test_obs();
         app
     }
@@ -259,7 +265,7 @@ impl App {
         match AccClient::connect(&cfg) {
             Ok(c) => {
                 self.acc = Some(c);
-                self.acc_info = "Warte auf ACC …".into();
+                self.acc_info = "Waiting for ACC …".into();
             }
             Err(e) => self.acc_info = e,
         }
@@ -271,7 +277,7 @@ impl App {
 
     fn load_entrylist(&mut self) {
         let Some(id) = parse_race_id(&self.race_id_input) else {
-            self.lfm_status = "Bitte eine gültige Session-ID eingeben".into();
+            self.lfm_status = "Please enter a valid session ID".into();
             return;
         };
         self.cfg.last_race_id = self.race_id_input.clone();
@@ -283,7 +289,7 @@ impl App {
             let _ = tx.send(lfm::fetch_session(id, split));
         });
         self.lfm_rx = Some(rx);
-        self.lfm_status = format!("Lade Session {id}, Split {split} …");
+        self.lfm_status = format!("Loading session {id}, split {split} …");
     }
 
     fn driver(&self, rn: i32) -> Option<&LfmDriver> {
@@ -298,30 +304,30 @@ impl App {
             .unwrap_or_else(|| format!("#{rn}"))
     }
 
-    /// Sichten in Guideline-Reihenfolge zusammenstellen: (Beschriftung, Startnummer, Kamera)
+    /// Assemble the views in guideline order: (label, race number, camera)
     fn planned_views(&self) -> Vec<(String, i32, String)> {
         let mut v = Vec::new();
         let chase = self.cfg.cam_chase.clone();
         let mut involved: Vec<(String, i32)> = Vec::new();
         if self.third_party {
             if let Some(r) = self.reported {
-                involved.push(("Verursacher".into(), r));
+                involved.push(("At fault".into(), r));
             }
             if let Some(o) = self.involved_other {
-                involved.push(("Betroffener".into(), o));
+                involved.push(("Affected".into(), o));
             }
             for (label, rn) in &involved {
                 v.push((format!("{label}: {} – Far Chase", self.driver_name(*rn)), *rn, chase.clone()));
             }
             if let Some(me) = self.me {
-                v.push((format!("Ich (Drittpartei): {} – Far Chase", self.driver_name(me)), me, chase.clone()));
+                v.push((format!("Me (third party): {} – Far Chase", self.driver_name(me)), me, chase.clone()));
             }
         } else {
             if let Some(me) = self.me {
-                involved.push(("Ich".into(), me));
+                involved.push(("Me".into(), me));
             }
             if let Some(r) = self.reported {
-                involved.push(("Gemeldet".into(), r));
+                involved.push(("Reported".into(), r));
             }
             for (label, rn) in &involved {
                 v.push((format!("{label}: {} – Far Chase", self.driver_name(*rn)), *rn, chase.clone()));
@@ -329,7 +335,7 @@ impl App {
         }
         for (rn, role) in &self.extra {
             if *role == Role::Extra {
-                v.push((format!("Zusatz: {} – Far Chase", self.driver_name(*rn)), *rn, chase.clone()));
+                v.push((format!("Extra: {} – Far Chase", self.driver_name(*rn)), *rn, chase.clone()));
             }
         }
         if self.cockpit_views {
@@ -340,10 +346,10 @@ impl App {
         if self.top_view {
             if let Some(r) = self.reported {
                 let cam = if self.cfg.top_f7 { "F7".to_string() } else { self.cfg.cam_top.clone() };
-                v.push((format!("Verursacher: {} – von oben (optional)", self.driver_name(r)), r, cam));
+                v.push((format!("At fault: {} – top view (optional)", self.driver_name(r)), r, cam));
             }
         }
-        // Doppelte Sichten entfernen
+        // Remove duplicate views
         let mut seen = std::collections::HashSet::new();
         v.retain(|(_, rn, cam)| seen.insert((*rn, cam.clone())));
         v
@@ -356,7 +362,7 @@ impl App {
                 match res {
                     Ok(s) => {
                         self.lfm_status = format!(
-                            "LFM: {} · {} · {} · Split {}/{} · {} Fahrer",
+                            "LFM: {} · {} · {} · split {}/{} · {} drivers",
                             s.event_name, s.track_name, s.race_date, s.split, s.split_count, s.drivers.len()
                         );
                         let sid = self.cfg.my_steam_id.trim().trim_start_matches('S').to_string();
@@ -375,13 +381,13 @@ impl App {
             }
         }
         if let Some(t) = self.acc_list_pending {
-            // Warten, bis ACC Fahrzeugdaten geschickt hat (max. 6 s). Danach noch kurz,
-            // damit auch die restlichen Fahrzeuge der Liste ankommen.
+            // Wait until ACC has sent car data (max. 6 s), then a little longer
+            // so the remaining cars of the list arrive as well.
             let st = self.acc_state();
             let known = st.known_cars();
             let ready = known > 0 && known == st.cars.len() && t.elapsed() > Duration::from_millis(800);
             if !ready && t.elapsed() < Duration::from_secs(6) {
-                // alle 1,5 s erneut nachfragen
+                // ask again every 1.5 s
                 if self.acc_list_last_request.elapsed() > Duration::from_millis(1500) {
                     if let Some(a) = &self.acc {
                         let _ = a.request_entry_list();
@@ -393,7 +399,7 @@ impl App {
                 match session_from_acc(&st) {
                     Some(s) => {
                         self.lfm_status = format!(
-                            "Fahrzeugliste aus dem ACC-Replay · {} · {} Fahrzeuge (ohne LFM)",
+                            "Car list from the ACC replay · {} · {} cars (without LFM)",
                             if s.track_name.is_empty() { "–" } else { &s.track_name },
                             s.drivers.len()
                         );
@@ -401,11 +407,11 @@ impl App {
                     }
                     None => {
                         self.lfm_status = format!(
-                            "ACC hat keine Fahrzeuge gemeldet (Entry-List-Pakete: {}, Fahrzeugdaten: {}, Car-Updates: {}{}). Bei gespeicherten Replays liefert ACC keine Fahrzeugliste – Fahrzeuge dann unten über „Fokus übernehmen“ zuordnen.",
+                            "ACC reported no cars (entry list packets: {}, car data: {}, car updates: {}{}). For saved replays ACC sends no car list – assign the cars below with \"Take focus\" instead.",
                             st.packet_counts[4],
                             st.packet_counts[6],
                             st.packet_counts[3],
-                            st.last_parse_error.as_ref().map(|e| format!(", Fehler: {e}")).unwrap_or_default()
+                            st.last_parse_error.as_ref().map(|e| format!(", error: {e}")).unwrap_or_default()
                         );
                     }
                 }
@@ -436,27 +442,27 @@ impl App {
                 self.f9_pending += 1;
             }
         }
-        // Ende einer Aufnahme melden – erst wenn der Ablauf ganz fertig ist (inkl. Zurückstellen von
-        // Tempo, Mausrad und Anhalten des Replays), gleiche Einblendung wie bei F9
+        // Announce the end of a recording – only once the sequence is completely done (including resetting
+        // speed and mouse wheel and pausing the replay), same overlay as for F9
         if let (Some(j), false) = (&self.job, self.job_notified) {
             let g = j.progress.lock_ok();
             if !g.running {
                 let cancelled = j.cancel.load(std::sync::atomic::Ordering::SeqCst);
                 let (msg, ok) = if cancelled {
-                    ("Aufnahme abgebrochen".to_string(), false)
+                    ("Recording cancelled".to_string(), false)
                 } else if g.output_path.is_some() {
-                    (if g.dry_run { "Probelauf beendet" } else { "Aufnahme beendet" }.to_string(), true)
-                } else if let Some(e) = g.error.as_ref().filter(|e| e.starts_with("Startcheck")) {
-                    (format!("Nicht gestartet – {e}"), false)
+                    (if g.dry_run { "Dry run finished" } else { "Recording finished" }.to_string(), true)
+                } else if let Some(e) = g.error.as_ref().filter(|e| e.starts_with("Start check")) {
+                    (format!("Not started – {e}"), false)
                 } else {
-                    ("Aufnahme fehlgeschlagen – Protokoll prüfen".to_string(), false)
+                    ("Recording failed – check the log".to_string(), false)
                 };
                 drop(g);
                 self.job_notified = true;
                 self.f9_feedback(msg, ok, true);
             }
         }
-        // Fertige Aufnahme in den Report-Zähler übernehmen
+        // Add the finished recording to the report counter
         if let (Some(j), true) = (&self.job, self.pending_report.is_some()) {
             let g = j.progress.lock_ok();
             if !g.running {
@@ -472,7 +478,7 @@ impl App {
         }
     }
 
-    /// Anzahl bereits aufgenommener Reports für das aktuelle Rennen (LFM-Session)
+    /// Reports already recorded for the current race (LFM session)
     fn reports_this_race(&self) -> Vec<&ReportEntry> {
         let Some(s) = &self.session else { return Vec::new() };
         if s.race_id == 0 {
@@ -482,14 +488,14 @@ impl App {
         self.history.iter().filter(|e| e.race_id == id).collect()
     }
 
-    /// Aufzunehmende Ausschnitte je nach Modus
+    /// Clips to record, depending on the mode
     fn segments(&self, acc: &AccState) -> Vec<Segment> {
         let (b, a) = (self.cfg.before_s * 1000.0, self.cfg.after_s * 1000.0);
         match self.cfg.record_mode {
             RecordMode::Multi => {
                 let mut m = self.markers.clone();
                 m.sort_by(|x, y| x.partial_cmp(y).unwrap());
-                // Überlappende oder sehr dicht folgende Vorfälle zu einem Ausschnitt zusammenfassen
+                // Merge overlapping or closely following incidents into one clip
                 let gap = self.cfg.preroll_s.max(1.0) * 1000.0 + 3000.0;
                 let mut out: Vec<Segment> = Vec::new();
                 for t in m {
@@ -500,12 +506,12 @@ impl App {
                     }
                 }
                 for (i, sg) in out.iter_mut().enumerate() {
-                    sg.label = format!("Vorfall {}", i + 1);
+                    sg.label = format!("Incident {}", i + 1);
                 }
                 out
             }
             RecordMode::Blue => match (self.blue_start, self.blue_end) {
-                (Some(s), Some(e)) if e > s => vec![Segment { start_ms: s, end_ms: e, label: "Blaue Flagge".into() }],
+                (Some(s), Some(e)) if e > s => vec![Segment { start_ms: s, end_ms: e, label: "Blue flag".into() }],
                 _ => Vec::new(),
             },
             _ => {
@@ -515,23 +521,23 @@ impl App {
         }
     }
 
-    /// Wiedergabe-Faktor: ACC erhöht pro „Speed >“ um ×1 (×1 … ×8)
+    /// Playback factor: each "Speed >" raises it by ×1 in ACC (×1 … ×8)
     fn speed_factor(&self) -> f32 {
         if self.cfg.record_mode == RecordMode::Blue { 1.0 + self.cfg.blue_speed_steps.min(7) as f32 } else { 1.0 }
     }
 
-    /// Angaben für Dateiname und Event-Ordner
+    /// Data for the file name and event folder
     fn name_info(&self, segs: &[Segment], acc: &AccState) -> naming::NameInfo {
         let s = self.session.as_ref();
         let lfm = s.is_some_and(|s| s.race_id != 0);
         let typed = |k: usize| Some(self.names[k].trim().to_string()).filter(|n| !n.is_empty());
         let drv = |rn: Option<i32>, k: usize| -> Option<(i32, String)> {
-            // Eingetragener Name: mit LFM-Entrylist samt Startnummer, ohne nur der Name
+            // Typed name: with an LFM entry list including the race number, without it just the name
             if let Some(n) = typed(k) {
                 return Some((if lfm { rn.filter(|r| *r > 0).unwrap_or(0) } else { 0 }, n));
             }
             rn.map(|r| {
-                // LFM: Nachname · Fahrzeugliste aus ACC: Nachname des ersten Fahrers aus „Vorname Nachname / …“
+                // LFM: last name · car list from ACC: last name of the first driver from "First Last / …"
                 let name = self
                     .driver(r)
                     .map(|d| {
@@ -543,7 +549,7 @@ impl App {
                         }
                     })
                     .unwrap_or_default();
-                // Ohne LFM-Entrylist nur der Name, ohne Autonummer
+                // Without an LFM entry list just the name, without the car number
                 if !lfm && r > 0 && !name.is_empty() { (0, name) } else { (r, name) }
             })
         };
@@ -556,7 +562,7 @@ impl App {
         naming::NameInfo {
             race_id: s.map(|s| s.race_id).filter(|r| *r != 0),
             split: s.filter(|s| s.race_id != 0).map(|s| s.split),
-            // Ohne LFM ist der Event-Name nur ein internes Kürzel („ACC-Replay“, „ACC-Fokus“)
+            // Without LFM the event name is only an internal tag ("ACC replay", "ACC focus")
             event: s.filter(|s| s.race_id != 0).map(|s| s.event_name.clone()).unwrap_or_default(),
             track: s.map(|s| s.track_name.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| acc.track_name.clone()),
             date: if race_date.len() == 10 { race_date } else { naming::today() },
@@ -569,7 +575,7 @@ impl App {
         }
     }
 
-    /// Dateiname (ohne Endung) und Event-Ordner der fertigen Aufnahme
+    /// File name (without extension) and event folder of the finished recording
     fn file_names(&self, segs: &[Segment], acc: &AccState) -> (String, Option<String>) {
         let info = self.name_info(segs, acc);
         let tpl = if self.cfg.file_template.trim().is_empty() { naming::DEFAULT_FILE_TEMPLATE } else { self.cfg.file_template.as_str() };
@@ -591,28 +597,28 @@ impl App {
         self.session = Some(s);
     }
 
-    /// Fallback ohne LFM: Fahrzeugliste direkt aus ACC anfordern
+    /// Fallback without LFM: request the car list directly from ACC
     fn load_from_acc(&mut self) {
         let Some(a) = &self.acc else {
-            self.lfm_status = "Nicht mit ACC verbunden".into();
+            self.lfm_status = "Not connected to ACC".into();
             return;
         };
         if !a.snapshot().connected {
-            self.lfm_status = "Nicht mit ACC verbunden – Replay in ACC öffnen und Verbindung prüfen".into();
+            self.lfm_status = "Not connected to ACC – open the replay in ACC and check the connection".into();
             return;
         }
         let _ = a.request_entry_list();
         let _ = a.request_track_data();
         self.acc_list_pending = Some(Instant::now());
         self.acc_list_last_request = Instant::now();
-        self.lfm_status = "Lese Fahrzeugliste aus ACC …".into();
+        self.lfm_status = "Reading car list from ACC …".into();
     }
 
-    /// Führt einen Replay-Test im Hintergrund aus: ACC in den Vordergrund, Aktion, Vorher/Nachher vergleichen.
+    /// Runs a replay test in the background: bring ACC to the front, run the action, compare before/after.
     fn run_replay_test(&self, name: &'static str, action: impl FnOnce(&AccClient) -> String + Send + 'static) {
         let Some(acc) = self.acc.clone() else { return };
         let out = self.test_result.clone();
-        *out.lock_ok() = format!("{name}: läuft …");
+        *out.lock_ok() = format!("{name}: running …");
         std::thread::spawn(move || {
             keys::focus_acc();
             std::thread::sleep(Duration::from_millis(400));
@@ -621,7 +627,7 @@ impl App {
             std::thread::sleep(Duration::from_millis(800));
             let after = acc.snapshot().realtime;
             *out.lock_ok() = format!(
-                "{name}: {msg}\nZeit {} → {}  ·  Fokus {} → {}  ·  Replay-Zeit {:.0} ms / Session-Zeit {:.0} ms",
+                "{name}: {msg}\nTime {} → {}  ·  Focus {} → {}  ·  Replay time {:.0} ms / session time {:.0} ms",
                 fmt_time(before.current_time_ms()),
                 fmt_time(after.current_time_ms()),
                 before.focused_car_index,
@@ -641,9 +647,9 @@ impl App {
                 let (scenes, current, dir) = o.info().unwrap_or_default();
                 Ok(ObsInfo {
                     status: format!(
-                        "✔ OBS verbunden · Aufnahme {}{}",
-                        if active { if paused { "pausiert" } else { "läuft" } } else { "bereit" },
-                        if current.is_empty() { String::new() } else { format!(" · Szene „{current}“") }
+                        "✔ OBS connected · recording {}{}",
+                        if active { if paused { "paused" } else { "running" } } else { "ready" },
+                        if current.is_empty() { String::new() } else { format!(" · scene \"{current}\"") }
                     ),
                     scenes,
                     current,
@@ -653,7 +659,7 @@ impl App {
             let _ = tx.send(r);
         });
         self.obs_rx = Some(rx);
-        self.obs_status = "Teste OBS …".into();
+        self.obs_status = "Testing OBS …".into();
     }
 
     fn build_plan(&self, acc_state: &AccState, dry_run: bool) -> Plan {
@@ -699,7 +705,7 @@ impl App {
             keyboard_only: match self.cfg.replay_mode {
                 ReplayMode::Keys => true,
                 ReplayMode::Api => false,
-                // Gespeichertes Replay: ACC meldet keine Fahrzeuge → direkte Befehle wirken nicht
+                // Saved replay: ACC reports no cars → direct commands have no effect
                 ReplayMode::Auto => acc_state.realtime.replay_playing && acc_state.known_cars() == 0,
             },
         }
@@ -731,7 +737,7 @@ impl App {
         self.job_notified = false;
     }
 
-    /// Startcheck ohne Aufnahme im Hintergrund (OBS-Verbindung kann ein paar Sekunden dauern)
+    /// Start check without recording, in the background (connecting to OBS can take a few seconds)
     fn run_startcheck(&mut self, acc_state: &AccState) {
         let Some(acc) = self.acc.clone() else { return };
         let plan = self.build_plan(acc_state, false);
@@ -745,7 +751,7 @@ impl App {
     }
 }
 
-/// Baut eine Fahrerliste aus der Entry-List, die ACC über die Broadcasting-API meldet.
+/// Builds a driver list from the entry list that ACC reports via the broadcasting API.
 fn session_from_acc(st: &AccState) -> Option<LfmSession> {
     let mut drivers: Vec<LfmDriver> = st
         .cars
@@ -754,7 +760,7 @@ fn session_from_acc(st: &AccState) -> Option<LfmSession> {
         .map(|c| {
             let names: Vec<&str> = c.drivers.iter().map(|d| d.as_str()).filter(|d| !d.is_empty()).collect();
             let name = if names.is_empty() {
-                if c.team_name.is_empty() { "Unbekannt".to_string() } else { c.team_name.clone() }
+                if c.team_name.is_empty() { "Unknown".to_string() } else { c.team_name.clone() }
             } else {
                 names.join(" / ")
             };
@@ -774,7 +780,7 @@ fn session_from_acc(st: &AccState) -> Option<LfmSession> {
     drivers.sort_by_key(|d| d.race_number);
     Some(LfmSession {
         race_id: 0,
-        event_name: "ACC-Replay".into(),
+        event_name: "ACC replay".into(),
         track_name: st.track_name.clone(),
         race_date: String::new(),
         split_count: 1,
@@ -783,8 +789,8 @@ fn session_from_acc(st: &AccState) -> Option<LfmSession> {
     })
 }
 
-/// ACC-Fahrzeugindex zu einer Startnummer. Negative Nummern stehen für Fahrzeuge, die nur über den
-/// ACC-Fokus bekannt sind (Index = -rn - 1). Sonst: ACC-Entry-List, danach manuelle Zuordnung.
+/// ACC car index for a race number. Negative numbers stand for cars that are only known via the
+/// ACC focus (index = -rn - 1). Otherwise: ACC entry list, then the manual mapping.
 fn resolve_car(acc: &AccState, map: &HashMap<i32, u16>, rn: i32) -> Option<u16> {
     if rn < 0 {
         return Some((-rn - 1) as u16);
@@ -802,10 +808,10 @@ fn focus_label(acc: &AccState, idx: i32) -> String {
     }
 }
 
-/// Übernimmt das in ACC fokussierte Fahrzeug für eine Rolle (gespeicherte Replays liefern keine Entry-List).
-/// - ACC kennt die Startnummer und sie steht in der Liste → Fahrer direkt auswählen
-/// - Rolle hat schon einen Fahrer aus der LFM-Liste, der in ACC fehlt → diesen Fahrer mit dem Fahrzeug verknüpfen
-/// - sonst → Fahrzeug als „ACC-Index n“ anlegen und auswählen
+/// Takes the car focused in ACC for a role (saved replays send no entry list).
+/// - ACC knows the race number and it is in the list → select that driver directly
+/// - the role already has a driver from the LFM list who is missing in ACC → link that driver to the car
+/// - otherwise → add the car as "ACC index n" and select it
 fn take_focus(
     slot: &mut Option<i32>,
     acc: &AccState,
@@ -828,7 +834,7 @@ fn take_focus(
     }
     if let Some(rn) = *slot {
         if rn > 0 && acc.car_index_for_race_number(rn).is_none() {
-            // Andere Fahrer, die schon auf dieses Fahrzeug zeigen, lösen
+            // Unlink other drivers that already point to this car
             map.retain(|k, v| *k == rn || *v != idx);
             map.insert(rn, idx);
             return;
@@ -836,7 +842,7 @@ fn take_focus(
     }
     let rn = -(idx as i32) - 1;
     let s = session.get_or_insert_with(|| LfmSession {
-        event_name: "ACC-Fokus".into(),
+        event_name: "ACC focus".into(),
         split: 1,
         split_count: 1,
         ..Default::default()
@@ -844,7 +850,7 @@ fn take_focus(
     if !s.drivers.iter().any(|d| d.race_number == rn) {
         s.drivers.push(LfmDriver {
             race_number: rn,
-            first_name: format!("Fahrzeug ACC-Index {idx}"),
+            first_name: format!("Car ACC index {idx}"),
             split: 1,
             ..Default::default()
         });
@@ -853,13 +859,13 @@ fn take_focus(
     *slot = Some(rn);
 }
 
-/// ACC meldet die Replay-Zeit erst, wenn das Replay nach dem Laden bzw. Verbinden einmal gelaufen ist.
+/// ACC only reports the replay time once the replay has played after loading or connecting.
 fn replay_time_unknown(acc: &AccState) -> bool {
     acc.realtime.replay_playing && acc.realtime.current_time_ms() <= 0.0
 }
 
 fn parse_race_id(s: &str) -> Option<u64> {
-    // Akzeptiert reine ID oder einen LFM-Link – nimmt die längste Ziffernfolge
+    // Accepts a plain ID or an LFM link – takes the longest run of digits
     s.split(|c: char| !c.is_ascii_digit())
         .filter(|p| !p.is_empty())
         .max_by_key(|p| p.len())
@@ -879,16 +885,16 @@ fn driver_combo(
     let text = value
         .and_then(|rn| drivers.iter().find(|d| d.race_number == rn))
         .map(|d| match map.get(&d.race_number) {
-            Some(i) if acc.car_index_for_race_number(d.race_number).is_none() => format!("{}  → ACC-Index {i}", d.display()),
+            Some(i) if acc.car_index_for_race_number(d.race_number).is_none() => format!("{}  → ACC index {i}", d.display()),
             _ => d.display(),
         })
-        .unwrap_or_else(|| "– auswählen –".into());
+        .unwrap_or_else(|| "– select –".into());
     egui::ComboBox::from_id_salt(id)
         .width(width)
         .truncate()
         .selected_text(text)
         .show_ui(ui, |ui| {
-            ui.selectable_value(value, None, "– keiner –");
+            ui.selectable_value(value, None, "– none –");
             for d in drivers {
                 if exclude.contains(&Some(d.race_number)) && *value != Some(d.race_number) {
                     continue;
@@ -896,9 +902,9 @@ fn driver_combo(
                 let mut label = d.display();
                 if d.race_number > 0 {
                     if let Some(i) = map.get(&d.race_number).filter(|_| acc.car_index_for_race_number(d.race_number).is_none()) {
-                        label.push_str(&format!("  → ACC-Index {i}"));
+                        label.push_str(&format!("  → ACC index {i}"));
                     } else if acc.connected && acc.car_index_for_race_number(d.race_number).is_none() {
-                        label.push_str("  (nicht zugeordnet)");
+                        label.push_str("  (not assigned)");
                     }
                 }
                 ui.selectable_value(value, Some(d.race_number), label);
@@ -906,18 +912,21 @@ fn driver_combo(
         });
 }
 
-/// „Vorname Nachname“ eines Fahrers
+/// "First Last" of a driver
 fn full_name(d: &LfmDriver) -> String {
     format!("{} {}", d.first_name.trim(), d.last_name.trim()).trim().to_string()
 }
 
-/// Namensfeld hinter „Fokus übernehmen“: frei eintippen, mit LFM-Entrylist zusätzlich aus der Liste wählen
-/// (die Auswahl setzt auch das Auto)
+/// Name field next to "Take focus": type freely; with an LFM entry list also pick from the list
+/// (picking also sets the car)
 fn name_field(ui: &mut egui::Ui, id: &str, name: &mut String, slot: &mut Option<i32>, drivers: &[LfmDriver]) {
-    // Restbreite der Zeile nutzen (Platz für das Pfeilmenü lassen)
-    let w = (ui.available_width() - if drivers.is_empty() { 8.0 } else { 52.0 }).clamp(170.0, 460.0);
-    ui.add(text_field(name).hint_text("Fahrername").desired_width(w))
-        .on_hover_text("Name für den Dateinamen. Mit LFM-Entrylist: Startnummer und Name, ohne: nur der Name");
+    // Use the rest of the row (leave room for the arrow menu; the text field adds its 2 × 8 px margin)
+    // Measured against the visible area: available_width() grows with content that overflowed in an
+    // earlier frame, so the row would otherwise stay too wide
+    let avail = (ui.clip_rect().right() - 40.0 - ui.cursor().left()).min(ui.available_width());
+    let w = (avail - if drivers.is_empty() { 24.0 } else { 72.0 }).clamp(170.0, 460.0);
+    ui.add(text_field(name).hint_text("Driver name").desired_width(w))
+        .on_hover_text("Name for the file name. With an LFM entry list: race number and name, without: just the name");
     if drivers.is_empty() {
         return;
     }
@@ -926,7 +935,7 @@ fn name_field(ui: &mut egui::Ui, id: &str, name: &mut String, slot: &mut Option<
         .selected_text("")
         .show_ui(ui, |ui| {
             let mut list: Vec<&LfmDriver> = drivers.iter().filter(|d| d.race_number > 0).collect();
-            // Fahrer des gewählten Autos zuerst (Teams mit mehreren Fahrern)
+            // Drivers of the selected car first (teams with several drivers)
             list.sort_by_key(|d| (Some(d.race_number) != *slot, d.race_number));
             for d in list {
                 let n = full_name(d);
@@ -946,7 +955,7 @@ fn camera_combo(ui: &mut egui::Ui, id: &str, value: &mut String, acc: &AccState)
             .selected_text(value.clone())
             .show_ui(ui, |ui| {
                 if acc.camera_sets.is_empty() {
-                    ui.label("Kameras werden geladen, sobald ACC verbunden ist");
+                    ui.label("Cameras are loaded once ACC is connected");
                 }
                 for (set, cams) in &acc.camera_sets {
                     for c in cams {
@@ -959,7 +968,7 @@ fn camera_combo(ui: &mut egui::Ui, id: &str, value: &mut String, acc: &AccState)
     });
 }
 
-/// Reiter in der Kopfzeile: fette Großbuchstaben, aktiver Reiter grün unterstrichen.
+/// Tab in the header: bold capitals, active tab underlined in green.
 fn tab_button(ui: &mut egui::Ui, current: &mut Tab, tab: Tab, text: &str) {
     let selected = *current == tab;
     let color = if selected { ACCENT } else { MUTED };
@@ -980,17 +989,17 @@ fn tab_button(ui: &mut egui::Ui, current: &mut Tab, tab: Tab, text: &str) {
     }
 }
 
-/// Einzeiliges Textfeld mit gleicher Höhe wie die Knöpfe.
+/// Single-line text field with the same height as the buttons.
 fn text_field(text: &mut String) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text).margin(egui::Margin::symmetric(8, 7))
 }
 
-/// Kleiner Umriss-Knopf für Nebenaktionen.
+/// Small outline button for secondary actions.
 fn small_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text).size(13.5)).min_size(egui::vec2(0.0, 26.0))).pulse()
 }
 
-/// Knopf mit grüner Kontur (sekundäre Hauptaktion).
+/// Button with a green outline (secondary main action).
 fn outline_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
     ui.add_enabled(
         enabled,
@@ -1025,7 +1034,7 @@ impl eframe::App for App {
             self.tab = Tab::Record;
         }
 
-        // ------------------------------------------------------------ Kopfzeile
+        // ------------------------------------------------------------ Header
         egui::TopBottomPanel::top("top")
             .frame(egui::Frame::new().fill(theme::BG_DEEP).inner_margin(egui::Margin { left: 20, right: 20, top: 14, bottom: 12 }))
             .show(ctx, |ui| {
@@ -1035,12 +1044,12 @@ impl eframe::App for App {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(RichText::new("REPORT RECORDER").font(FontId::new(22.0, theme::bold())).color(TEXT));
-                        ui.label(RichText::new(concat!("Reportvideos für Assetto Corsa Competizione · v", env!("CARGO_PKG_VERSION"))).size(12.5).color(MUTED));
+                        ui.label(RichText::new(concat!("Report videos for Assetto Corsa Competizione · v", env!("CARGO_PKG_VERSION"))).size(12.5).color(MUTED));
                     });
                     ui.add_space(24.0);
                     ui.spacing_mut().item_spacing.x = 22.0;
-                    tab_button(ui, &mut self.tab, Tab::Record, "AUFNAHME");
-                    tab_button(ui, &mut self.tab, Tab::Settings, "EINSTELLUNGEN");
+                    tab_button(ui, &mut self.tab, Tab::Record, "RECORD");
+                    tab_button(ui, &mut self.tab, Tab::Settings, "SETTINGS");
                     tab_button(ui, &mut self.tab, Tab::Guideline, "GUIDELINE");
                     tab_button(ui, &mut self.tab, Tab::Changelog, "CHANGELOG");
                 });
@@ -1050,11 +1059,11 @@ impl eframe::App for App {
                     let acc_text = if acc.connected {
                         format!(
                             "ACC · {} · {}",
-                            if acc.track_name.is_empty() { "verbunden" } else { &acc.track_name },
+                            if acc.track_name.is_empty() { "connected" } else { &acc.track_name },
                             if acc.realtime.replay_playing { "Replay" } else { "Session" }
                         )
                     } else {
-                        "ACC nicht verbunden".to_string()
+                        "ACC not connected".to_string()
                     };
                     let r = theme::status_pill(ui, acc.connected && !acc.readonly, &acc_text);
                     if !acc.connected {
@@ -1064,29 +1073,29 @@ impl eframe::App for App {
                     }
                     let obs_ok = self.obs_status.starts_with('✔');
                     let obs_text = if self.obs_rx.is_some() {
-                        "OBS wird getestet …".to_string()
+                        "Testing OBS …".to_string()
                     } else if obs_ok {
-                        "OBS verbunden".to_string()
+                        "OBS connected".to_string()
                     } else if self.obs_status.is_empty() {
-                        "OBS nicht getestet".to_string()
+                        "OBS not tested".to_string()
                     } else {
-                        "OBS nicht erreichbar".to_string()
+                        "OBS not reachable".to_string()
                     };
                     let r = theme::status_pill(ui, obs_ok, &obs_text);
                     if !self.obs_status.is_empty() {
                         r.on_hover_text(self.obs_status.trim_start_matches("✔ ").to_string());
                     }
                     ui.add_space(6.0);
-                    if small_button(ui, "ACC neu verbinden").clicked() {
+                    if small_button(ui, "Reconnect ACC").clicked() {
                         self.connect_acc();
                     }
-                    if acc.connected && small_button(ui, "Fahrzeuge/Kameras neu laden").clicked() {
+                    if acc.connected && small_button(ui, "Reload cars/cameras").clicked() {
                         if let Some(a) = &self.acc {
                             let _ = a.request_entry_list();
                             let _ = a.request_track_data();
                         }
                     }
-                    if small_button(ui, "OBS testen").clicked() {
+                    if small_button(ui, "Test OBS").clicked() {
                         self.test_obs();
                     }
                 });
@@ -1124,7 +1133,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Falls ein Hinweisfenster offen ist: als Abbruch werten
+        // If a prompt window is open: treat it as cancel
         if let Some(j) = &self.job {
             j.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         }
@@ -1135,7 +1144,7 @@ impl eframe::App for App {
     }
 }
 
-/// Position des Hinweisfensters: links oben, seitlich versetzt (im Debug-Build per LFMRR_PX änderbar)
+/// Position of the prompt window: top left, offset to the side (can be changed via LFMRR_PX in the debug build)
 fn prompt_pos() -> [f32; 2] {
     #[cfg(debug_assertions)]
     if let Some(x) = std::env::var("LFMRR_PX").ok().and_then(|v| v.parse().ok()) {
@@ -1145,8 +1154,7 @@ fn prompt_pos() -> [f32; 2] {
 }
 
 impl App {
-    /// Hinweisfenster während der Aufnahme (immer im Vordergrund, seitlich versetzt), z. B. für die F7-Kamera.
-    /// Rückmeldung zu F9: Hinweis im Tool, bei Auslösung per Tastenkürzel zusätzlich Ton und Einblendung über ACC.
+    /// Feedback for F9: note in the tool; when triggered by the hotkey also a sound and an overlay on top of ACC.
     fn f9_feedback(&mut self, msg: String, ok: bool, from_key: bool) {
         if from_key && self.cfg.f9_sound {
             hotkey::beep(ok, self.cfg.f9_volume);
@@ -1154,7 +1162,7 @@ impl App {
         self.f9_flash = Some((Instant::now(), msg, ok, from_key && self.cfg.f9_toast));
     }
 
-    /// Kleine Einblendung oben am Bildschirm (immer im Vordergrund, nimmt ACC nicht den Fokus).
+    /// Small overlay at the top of the screen (always on top, does not take the focus from ACC).
     fn f9_toast(&mut self, ctx: &egui::Context) {
         let Some((t, msg, ok, toast)) = self.f9_flash.clone() else { return };
         if !toast || t.elapsed() > Duration::from_millis(2500) {
@@ -1194,6 +1202,7 @@ impl App {
         );
     }
 
+    /// Prompt window during the recording (always on top, offset to the side), e.g. for the F7 camera.
     fn prompt_window(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.job else { return };
         let progress = job.progress.clone();
@@ -1202,7 +1211,7 @@ impl App {
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("lfmrr_prompt"),
             egui::ViewportBuilder::default()
-                .with_title("LFM Report Recorder – Bitte einstellen")
+                .with_title("LFM Report Recorder – Please adjust")
                 .with_always_on_top()
                 .with_inner_size([440.0, 300.0])
                 .with_resizable(false)
@@ -1211,21 +1220,21 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(theme::CARD).inner_margin(egui::Margin::same(20)))
                     .show(ctx, |ui| {
-                        theme::tag(ui, "", "Freie Kamera einstellen");
+                        theme::tag(ui, "", "Set up the free camera");
                         ui.add_space(8.0);
                         ui.add(egui::Label::new(RichText::new(&text).color(TEXT)).wrap());
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if theme::primary_button(ui, "OK – weiter", true).clicked() {
+                            if theme::primary_button(ui, "OK – continue", true).clicked() {
                                 progress.lock_ok().prompt_answer = Some(true);
                             }
-                            if ui.button("Abbrechen").pulse().clicked() {
+                            if ui.button("Cancel").pulse().clicked() {
                                 progress.lock_ok().prompt_answer = Some(false);
                             }
                         });
                     });
                 if ctx.input(|i| i.viewport().close_requested()) {
-                    // Schließen über das X: wie Abbrechen
+                    // Closing via the X: same as cancel
                     progress.lock_ok().prompt_answer = Some(false);
                 }
             },
@@ -1234,11 +1243,11 @@ impl App {
 }
 
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
-/// Offizielle ACC Reporting-Guideline (verlinkt in der LFM-FAQ)
+/// Official ACC reporting guideline (linked in the LFM FAQ)
 const GUIDELINE_URL: &str = "https://drive.google.com/file/d/13kz8WVGOGjbKvZv7in6232_IgYrWa41U/view";
 const LFM_FAQ_URL: &str = "https://lowfuelmotorsport.com/faq?tab=faq";
 
-/// Zeigt CHANGELOG.md an: „## Version“ wird zur Karte, „- “ zu Aufzählungspunkten.
+/// Shows CHANGELOG.md: "## Version" becomes a card, "- " becomes a bullet point.
 fn changelog_ui(ui: &mut egui::Ui) {
     let mut sections: Vec<(String, Vec<String>)> = Vec::new();
     let mut intro = Vec::new();
@@ -1258,7 +1267,7 @@ fn changelog_ui(ui: &mut egui::Ui) {
         theme::hint(ui, intro.join(" "));
     }
     for (i, (head, items)) in sections.iter().enumerate() {
-        let title = if i == 0 { format!("{head}  ·  aktuell") } else { head.clone() };
+        let title = if i == 0 { format!("{head}  ·  current") } else { head.clone() };
         theme::section(ui, "", &title, |ui| {
             for t in items {
                 ui.horizontal_top(|ui| {
@@ -1271,26 +1280,26 @@ fn changelog_ui(ui: &mut egui::Ui) {
 }
 
 fn guideline_ui(ui: &mut egui::Ui) {
-    theme::section(ui, "", "LFM Reporting-Guideline (ACC)", |ui| {
-        theme::hint(ui, "Die wichtigsten Punkte für einen gültigen Report. Das Tool kümmert sich um Sichten, Standings, Länge und Wiedergabe x1 – Upload und Formular bleiben bei dir.");
+    theme::section(ui, "", "LFM reporting guideline (ACC)", |ui| {
+        theme::hint(ui, "The key points for a valid report. The tool takes care of views, standings, length and x1 playback – uploading and the form are up to you.");
         ui.horizontal_wrapped(|ui| {
-            if outline_button(ui, "ACC Reporting-Guideline öffnen (PDF)", true).on_hover_text(GUIDELINE_URL).clicked() {
+            if outline_button(ui, "Open ACC reporting guideline (PDF)", true).on_hover_text(GUIDELINE_URL).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(GUIDELINE_URL));
             }
-            if small_button(ui, "LFM-FAQ zu Reports").on_hover_text(LFM_FAQ_URL).clicked() {
+            if small_button(ui, "LFM FAQ on reports").on_hover_text(LFM_FAQ_URL).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(LFM_FAQ_URL));
             }
         });
-        theme::hint(ui, "Maßgeblich ist immer die offizielle Guideline von LFM – die Punkte unten sind eine Kurzfassung.");
+        theme::hint(ui, "The official LFM guideline always takes precedence – the points below are a summary.");
         for t in [
-            "Nur ein Vorfall pro Report, ein einziges Video.",
-            "Standings-Übersicht sichtbar oder am Anfang kurz eingeblendet (TAB).",
-            "HUD mit Gas-/Bremspedal-Anzeige durchgehend sichtbar und lesbar.",
-            "Beide Fahrersichten mit Far Chase (3 × F1); als Drittpartei beide Beteiligten + eigene Sicht.",
-            "Bei Absicht oder entscheidenden Lenkeingaben zusätzlich Cockpit mit sichtbarem Lenkrad.",
-            "Max. 3 Minuten, Wiedergabe x1 (Ausnahme Blue Flag: ganze Runde, darf beschleunigt sein).",
-            "Upload z. B. YouTube „nicht gelistet“ oder Streamable, ohne Login abrufbar, keine Werbung, mind. 14 Tage verfügbar.",
-            "Max. 2 Reports pro Rennen, bis 48 h (Patrons 72 h) nach Sessionstart.",
+            "Only one incident per report, a single video.",
+            "Standings overview visible or briefly shown at the start (TAB).",
+            "HUD with throttle/brake pedal display visible and readable throughout.",
+            "Both driver views with Far Chase (3 × F1); as a third party both involved drivers + your own view.",
+            "For intent or decisive steering inputs also the cockpit with a visible steering wheel.",
+            "Max. 3 minutes, x1 playback (exception blue flag: whole lap, may be sped up).",
+            "Upload e.g. to YouTube \"unlisted\" or Streamable, viewable without login, no ads, available for at least 14 days.",
+            "Max. 2 reports per race, up to 48 h (patrons 72 h) after the session start.",
         ] {
             ui.horizontal_top(|ui| {
                 ui.label(RichText::new("›").font(FontId::new(17.0, theme::bold())).color(ACCENT));
@@ -1304,25 +1313,25 @@ impl App {
     fn record_ui(&mut self, ui: &mut egui::Ui, acc: &AccState) {
         let running = self.job.as_ref().map(|j| j.progress.lock_ok().running).unwrap_or(false);
 
-        // -------------------------------------------------------- 1 Fahrerliste
-        theme::section(ui, "1", "Fahrerliste", |ui| {
-            theme::field_label(ui, "LFM-Session-ID oder Link · Split");
+        // -------------------------------------------------------- 1 Driver list
+        theme::section(ui, "1", "Driver list", |ui| {
+            theme::field_label(ui, "LFM session ID or link · split");
             ui.horizontal_wrapped(|ui| {
                 let w = (ui.available_width() - 260.0).clamp(160.0, 360.0);
-                let r = ui.add(text_field(&mut self.race_id_input).hint_text("z. B. 352579").desired_width(w));
+                let r = ui.add(text_field(&mut self.race_id_input).hint_text("e.g. 352579").desired_width(w));
                 ui.add(egui::DragValue::new(&mut self.split).range(1..=15).prefix("Split "));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if outline_button(ui, "Entrylist laden", self.lfm_rx.is_none()).clicked() || enter {
+                if outline_button(ui, "Load entry list", self.lfm_rx.is_none()).clicked() || enter {
                     self.load_entrylist();
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Ohne LFM:").color(MUTED));
+                ui.label(RichText::new("Without LFM:").color(MUTED));
                 let busy = self.acc_list_pending.is_some();
                 if ui
-                    .add_enabled(acc.connected && !busy, egui::Button::new("Fahrzeugliste aus ACC-Replay laden"))
-                    .on_hover_text("Liest Startnummern und Fahrernamen direkt aus ACC. In gespeicherten Replays liefert ACC keine Liste – dann unten über „Fokus übernehmen“ zuordnen.")
-                    .on_disabled_hover_text("Erst mit ACC verbinden und ein Replay laden")
+                    .add_enabled(acc.connected && !busy, egui::Button::new("Load car list from ACC replay"))
+                    .on_hover_text("Reads race numbers and driver names directly from ACC. In saved replays ACC sends no list – assign the cars below with \"Take focus\" instead.")
+                    .on_disabled_hover_text("Connect to ACC and load a replay first")
                     .clicked()
                 {
                     self.load_from_acc();
@@ -1333,15 +1342,15 @@ impl App {
             }
         });
 
-        // -------------------------------------------------------- 2 Fahrer
-        theme::section(ui, "2", "Beteiligte Fahrer", |ui| {
+        // -------------------------------------------------------- 2 Drivers
+        theme::section(ui, "2", "Involved drivers", |ui| {
             let drivers = self.session.as_ref().map(|s| s.drivers.clone()).unwrap_or_default();
             let focus_idx = acc.realtime.focused_car_index;
             let can_focus = acc.connected && focus_idx >= 0;
-            let focus_btn_text = format!("◎ Fokus übernehmen · {}", focus_label(acc, focus_idx));
-            let focus_tip = "Übernimmt das Auto, das in ACC gerade im Fokus ist. Bei gespeicherten Replays: in ACC auf das Auto schalten und hier klicken. Ist ein LFM-Fahrer ausgewählt, wird er mit diesem Auto verknüpft.";
+            let focus_btn_text = format!("◎ Take focus · {}", focus_label(acc, focus_idx));
+            let focus_tip = "Takes the car that is currently in focus in ACC. For saved replays: switch to the car in ACC and click here. If an LFM driver is selected, they are linked to this car.";
             if drivers.is_empty() {
-                theme::hint(ui, "Fahrer aus der Liste wählen oder – bei gespeicherten Replays – in ACC auf das Auto schalten und „Fokus übernehmen“ klicken.");
+                theme::hint(ui, "Pick drivers from the list or – for saved replays – switch to the car in ACC and click \"Take focus\".");
             }
             {
                 let App { me, reported, involved_other, third_party, session, manual_map, extra, names, .. } = self;
@@ -1359,26 +1368,26 @@ impl App {
                         let lfm = session.as_ref().is_some_and(|s| s.race_id != 0);
                         name_field(ui, id, name, slot, if lfm { &drivers } else { &[] });
                     });
-                    // Mit LFM-Entrylist: Name des gewählten Fahrers übernehmen
+                    // With an LFM entry list: take the name of the selected driver
                     if *slot != before && session.as_ref().is_some_and(|s| s.race_id != 0) {
                         *name = slot.and_then(|rn| drivers.iter().find(|d| d.race_number == rn)).map(full_name).unwrap_or_default();
                     }
                 };
-                row(ui, "Ich (meldender Fahrer)", "me", me, name_me, [*reported, *involved_other], session, manual_map, extra);
-                row(ui, "Gemeldeter Fahrer (Verursacher)", "reported", reported, name_rep, [*me, *involved_other], session, manual_map, extra);
-                ui.checkbox(third_party, "Ich bin Drittpartei (nicht direkt beteiligt)");
+                row(ui, "Me (reporting driver)", "me", me, name_me, [*reported, *involved_other], session, manual_map, extra);
+                row(ui, "Reported driver (at fault)", "reported", reported, name_rep, [*me, *involved_other], session, manual_map, extra);
+                ui.checkbox(third_party, "I am a third party (not directly involved)");
                 if *third_party {
-                    row(ui, "Zweiter direkt Beteiligter", "other", involved_other, name_other, [*me, *reported], session, manual_map, extra);
+                    row(ui, "Second directly involved driver", "other", involved_other, name_other, [*me, *reported], session, manual_map, extra);
                 }
             }
             let drivers = self.session.as_ref().map(|s| s.drivers.clone()).unwrap_or_default();
             if self.third_party {
-                egui::CollapsingHeader::new(RichText::new("Zusätzliche Fahrersichten").color(TEXT))
+                egui::CollapsingHeader::new(RichText::new("Additional driver views").color(TEXT))
                     .id_salt("extras_header")
                     .show(ui, |ui| {
-                        theme::hint(ui, "Weitere Fahrzeuge, die im Video zu sehen sein sollen (Far Chase).");
+                        theme::hint(ui, "Further cars that should be shown in the video (Far Chase).");
                         if ui
-                            .add_enabled(can_focus, egui::Button::new(format!("+ Fokus-Fahrzeug hinzufügen · {}", focus_label(acc, focus_idx))))
+                            .add_enabled(can_focus, egui::Button::new(format!("+ Add focused car · {}", focus_label(acc, focus_idx))))
                             .clicked()
                         {
                             let mut slot = None;
@@ -1411,18 +1420,18 @@ impl App {
                 }
             }
             ui.add_space(2.0);
-            theme::subhead(ui, "Zusätzliche Sichten");
-            ui.checkbox(&mut self.cockpit_views, "Cockpit mit Lenkrad (bei Absicht oder entscheidenden Lenkeingaben)");
-            ui.checkbox(&mut self.top_view, "Sicht von oben auf den Verursacher (optional)");
+            theme::subhead(ui, "Additional views");
+            ui.checkbox(&mut self.cockpit_views, "Cockpit with steering wheel (for intent or decisive steering inputs)");
+            ui.checkbox(&mut self.top_view, "Top view of the driver at fault (optional)");
         });
 
-        // -------------------------------------------------------- 3 Zeit
+        // -------------------------------------------------------- 3 Time
         let now_ms = acc.realtime.current_time_ms();
         let time_ok = acc.connected && !replay_time_unknown(acc);
-        theme::section(ui, "3", "Zeitfenster", |ui| {
+        theme::section(ui, "3", "Time window", |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                for (key, text) in [(RecordMode::Single, "Einzelner Vorfall"), (RecordMode::Multi, "Mehrere Vorfälle"), (RecordMode::Blue, "Blaue Flagge")] {
+                for (key, text) in [(RecordMode::Single, "Single incident"), (RecordMode::Multi, "Multiple incidents"), (RecordMode::Blue, "Blue flag")] {
                     let sel = self.cfg.record_mode == key;
                     if ui.add_enabled(!running, egui::Button::new(RichText::new(text).color(if sel { theme::BG } else { TEXT })).fill(if sel { ACCENT } else { theme::FIELD })).clicked() {
                         self.cfg.record_mode = key;
@@ -1440,10 +1449,10 @@ impl App {
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            theme::subhead(ui, if rt.replay_playing { "Replay-Position" } else { "Session-Zeit" });
+                            theme::subhead(ui, if rt.replay_playing { "Replay position" } else { "Session time" });
                             ui.label(RichText::new(fmt_time(now_ms)).font(FontId::new(32.0, theme::bold())).color(TEXT));
                             ui.label(
-                                RichText::new(format!("Fokus {} · {}", focus_label(acc, rt.focused_car_index), if rt.camera.is_empty() { "–" } else { &rt.camera }))
+                                RichText::new(format!("Focus {} · {}", focus_label(acc, rt.focused_car_index), if rt.camera.is_empty() { "–" } else { &rt.camera }))
                                     .size(12.5)
                                     .color(MUTED),
                             );
@@ -1452,16 +1461,16 @@ impl App {
                 ui.add_space(12.0);
                 if self.cfg.record_mode != RecordMode::Blue {
                     ui.vertical(|ui| {
-                        theme::field_label(ui, "Sekunden davor");
+                        theme::field_label(ui, "Seconds before");
                         ui.add(egui::DragValue::new(&mut self.cfg.before_s).range(1.0..=120.0).speed(0.5).suffix(" s"));
                     });
                     ui.vertical(|ui| {
-                        theme::field_label(ui, "Sekunden danach");
+                        theme::field_label(ui, "Seconds after");
                         ui.add(egui::DragValue::new(&mut self.cfg.after_s).range(1.0..=120.0).speed(0.5).suffix(" s"));
                     });
                 } else {
                     ui.vertical(|ui| {
-                        theme::field_label(ui, "Wiedergabe-Tempo");
+                        theme::field_label(ui, "Playback speed");
                         let mut factor = self.cfg.blue_speed_steps.min(7) + 1;
                         if ui.add(egui::DragValue::new(&mut factor).range(1..=8).prefix("×")).changed() {
                             self.cfg.blue_speed_steps = factor.clamp(1, 8) - 1;
@@ -1470,33 +1479,33 @@ impl App {
                 }
             });
 
-            // F9 und Markierungen
+            // F9 and markers
             let mut f9 = std::mem::take(&mut self.f9_pending);
             let from_key = f9 > 0;
             if from_key && running {
-                // F9 während der Aufnahme: abbrechen (z. B. nach einem Fehler beim Start)
+                // F9 during the recording: cancel (e.g. after an error at the start)
                 if let Some(j) = &self.job {
                     if !j.cancel.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                        self.f9_feedback("Aufnahme wird abgebrochen".into(), false, true);
+                        self.f9_feedback("Cancelling recording".into(), false, true);
                     }
                 }
             }
             match self.cfg.record_mode {
                 RecordMode::Multi => {
                     ui.horizontal_wrapped(|ui| {
-                        if outline_button(ui, "+ Vorfall markieren (F9)", time_ok && !running).clicked() {
+                        if outline_button(ui, "+ Mark incident (F9)", time_ok && !running).clicked() {
                             f9 += 1;
                         }
-                        if !self.markers.is_empty() && small_button(ui, "Alle löschen").clicked() {
+                        if !self.markers.is_empty() && small_button(ui, "Clear all").clicked() {
                             self.markers.clear();
                         }
                     });
                     if f9 > 0 && !running {
                         if time_ok {
                             self.markers.push(now_ms);
-                            self.f9_feedback(format!("Vorfall {} markiert · {}", self.markers.len(), fmt_time(now_ms)), true, from_key);
+                            self.f9_feedback(format!("Incident {} marked · {}", self.markers.len(), fmt_time(now_ms)), true, from_key);
                         } else {
-                            self.f9_feedback("Keine Replay-Zeit – Markierung nicht möglich".into(), false, from_key);
+                            self.f9_feedback("No replay time – cannot set a marker".into(), false, from_key);
                         }
                         f9 = 0;
                     }
@@ -1512,7 +1521,7 @@ impl App {
                                     .size(12.5)
                                     .color(MUTED),
                             );
-                            if !running && small_button(ui, "✖").on_hover_text("Markierung entfernen").clicked() {
+                            if !running && small_button(ui, "✖").on_hover_text("Remove marker").clicked() {
                                 remove = Some(*i);
                             }
                         });
@@ -1521,35 +1530,35 @@ impl App {
                         self.markers.remove(i);
                     }
                     if self.markers.is_empty() {
-                        theme::hint(ui, "Replay zu jedem Vorfall spulen und mit F9 (auch direkt in ACC) markieren. Alle Vorfälle landen nacheinander in einem Video – für wiederholtes Fehlverhalten.");
+                        theme::hint(ui, "Scrub the replay to each incident and mark it with F9 (works directly in ACC too). All incidents end up one after another in a single video – for repeated misconduct.");
                     }
                 }
                 RecordMode::Blue => {
                     ui.horizontal_wrapped(|ui| {
-                        if outline_button(ui, "Rundenstart setzen", time_ok && !running).clicked() {
+                        if outline_button(ui, "Set lap start", time_ok && !running).clicked() {
                             self.blue_start = Some(now_ms);
                             self.blue_end = None;
                         }
-                        if outline_button(ui, "Rundenende setzen", time_ok && !running && self.blue_start.is_some()).clicked() {
+                        if outline_button(ui, "Set lap end", time_ok && !running && self.blue_start.is_some()).clicked() {
                             self.blue_end = Some(now_ms);
                         }
-                        if (self.blue_start.is_some() || self.blue_end.is_some()) && small_button(ui, "Zurücksetzen").clicked() {
+                        if (self.blue_start.is_some() || self.blue_end.is_some()) && small_button(ui, "Reset").clicked() {
                             self.blue_start = None;
                             self.blue_end = None;
                         }
                     });
                     if f9 > 0 && !running {
                         if !time_ok {
-                            self.f9_feedback("Keine Replay-Zeit – Markierung nicht möglich".into(), false, true);
+                            self.f9_feedback("No replay time – cannot set a marker".into(), false, true);
                         } else if self.blue_start.is_none() || self.blue_end.is_some() {
                             self.blue_start = Some(now_ms);
                             self.blue_end = None;
-                            self.f9_feedback(format!("Rundenstart gesetzt · {}", fmt_time(now_ms)), true, true);
+                            self.f9_feedback(format!("Lap start set · {}", fmt_time(now_ms)), true, true);
                         } else {
                             self.blue_end = Some(now_ms);
                             let ok = now_ms > self.blue_start.unwrap_or(0.0);
                             self.f9_feedback(
-                                if ok { format!("Rundenende gesetzt · {}", fmt_time(now_ms)) } else { "Rundenende liegt vor dem Start – bitte neu setzen".into() },
+                                if ok { format!("Lap end set · {}", fmt_time(now_ms)) } else { "Lap end is before the start – please set it again".into() },
                                 ok,
                                 true,
                             );
@@ -1560,17 +1569,17 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Start").color(MUTED));
                         ui.label(RichText::new(fmt_opt(self.blue_start)).monospace().color(TEXT));
-                        ui.label(RichText::new("· Ende").color(MUTED));
+                        ui.label(RichText::new("· End").color(MUTED));
                         ui.label(RichText::new(fmt_opt(self.blue_end)).monospace().color(TEXT));
                         if let (Some(a), Some(b)) = (self.blue_start, self.blue_end) {
                             let col = if b > a { ACCENT } else { DANGER };
-                            ui.label(RichText::new(format!("· Runde {:.0} s", (b - a) / 1000.0)).color(col));
+                            ui.label(RichText::new(format!("· Lap {:.0} s", (b - a) / 1000.0)).color(col));
                         }
                     });
-                    theme::hint(ui, "F9 setzt abwechselnd Start und Ende. Laut Guideline wird die ganze Runde gezeigt; schnellere Wiedergabe ist erlaubt und das Video darf länger als 3 Minuten sein.");
+                    theme::hint(ui, "F9 alternately sets start and end. Per the guideline the whole lap is shown; faster playback is allowed and the video may be longer than 3 minutes.");
                 }
                 _ => {
-                    theme::hint(ui, "Replay in ACC zum Vorfall spulen und „Aufnahme starten“ klicken (oder F9 direkt in ACC) – diese Position ist der Bezugspunkt. F9 während der Aufnahme bricht sie ab.");
+                    theme::hint(ui, "Scrub the replay in ACC to the incident and click \"Start recording\" (or press F9 directly in ACC) – this position is the reference point. F9 during the recording cancels it.");
                 }
             }
             self.f9_pending = f9;
@@ -1580,13 +1589,13 @@ impl App {
                 }
             }
             if !self.f9_status.is_empty() {
-                theme::note(ui, WARN, format!("⚠ Tastenkürzel F9: {}", self.f9_status));
+                theme::note(ui, WARN, format!("⚠ F9 hotkey: {}", self.f9_status));
             }
             if acc.connected && replay_time_unknown(acc) {
                 theme::note(
                     ui,
                     WARN,
-                    "⚠ ACC meldet noch keine Replay-Zeit. Nach dem Laden des Replays (oder nach dem Start des Tools) das Replay in ACC erst ein paar Sekunden abspielen – erst dann kennt ACC die Zeit.",
+                    "⚠ ACC does not report a replay time yet. After loading the replay (or after starting the tool), play the replay in ACC for a few seconds first – only then does ACC know the time.",
                 );
             }
         });
@@ -1604,34 +1613,34 @@ impl App {
             .collect();
         let mut problems = Vec::new();
         if !acc.connected {
-            problems.push("ACC ist nicht verbunden".to_string());
+            problems.push("ACC is not connected".to_string());
         } else if acc.readonly {
-            problems.push("ACC-Verbindung ist nur lesend (commandPassword prüfen)".into());
+            problems.push("ACC connection is read-only (check commandPassword)".into());
         } else if replay_time_unknown(acc) {
-            problems.push("ACC meldet noch keine Replay-Zeit – Replay in ACC ein paar Sekunden abspielen, dann zum Vorfall spulen".into());
+            problems.push("ACC does not report a replay time yet – play the replay in ACC for a few seconds, then scrub to the incident".into());
         }
         if self.me.is_none() {
-            problems.push("Eigenes Fahrzeug fehlt".into());
+            problems.push("Your own car is missing".into());
         }
         if self.reported.is_none() {
-            problems.push("Gemeldeter Fahrer fehlt".into());
+            problems.push("Reported driver is missing".into());
         }
         if self.third_party && self.involved_other.is_none() {
-            problems.push("Als Drittpartei beide direkt Beteiligten auswählen".into());
+            problems.push("As a third party, select both directly involved drivers".into());
         }
         if segs.is_empty() {
-            problems.push(if blue { "Rundenstart und -ende setzen (Ende nach dem Start)".to_string() } else { "Mindestens einen Vorfall markieren".to_string() });
+            problems.push(if blue { "Set lap start and end (end after the start)".to_string() } else { "Mark at least one incident".to_string() });
         }
         if acc.connected && !missing.is_empty() {
-            problems.push(format!("Im ACC-Replay nicht zugeordnet: {} – mit „Fokus übernehmen“ zuordnen", missing.join(", ")));
+            problems.push(format!("Not assigned in the ACC replay: {} – assign with \"Take focus\"", missing.join(", ")));
         }
 
-        theme::section(ui, "4", "Aufnahme", |ui| {
+        theme::section(ui, "4", "Recording", |ui| {
             if views.is_empty() {
-                theme::hint(ui, "Sobald die Fahrer gewählt sind, erscheint hier die Reihenfolge der Sichten.");
+                theme::hint(ui, "Once the drivers are selected, the order of the views appears here.");
             } else {
                 if self.cfg.standings_tab_s > 0.0 {
-                    plan_row(ui, "0", "Standings (TAB)", "Übersicht", self.cfg.standings_tab_s, true);
+                    plan_row(ui, "0", "Standings (TAB)", "Overview", self.cfg.standings_tab_s, true);
                 }
                 for (i, (label, rn, cam)) in views.iter().enumerate() {
                     let ok = !acc.connected || resolve_car(acc, &self.manual_map, *rn).is_some();
@@ -1643,32 +1652,32 @@ impl App {
             }
             ui.add_space(2.0);
             if segs.len() > 1 && !views.is_empty() {
-                theme::hint(ui, format!("Jede Sicht zeigt {} Vorfälle nacheinander.", segs.len()));
+                theme::hint(ui, format!("Each view shows {} incidents one after another.", segs.len()));
             }
             let len_color = if total > MAX_VIDEO_S && !blue { WARN } else { ACCENT };
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("VIDEOLÄNGE").font(FontId::new(13.0, theme::bold())).color(MUTED));
-                ui.label(RichText::new(format!("ca. {:.0} s", total)).font(FontId::new(17.0, theme::bold())).color(len_color));
+                ui.label(RichText::new("VIDEO LENGTH").font(FontId::new(13.0, theme::bold())).color(MUTED));
+                ui.label(RichText::new(format!("approx. {:.0} s", total)).font(FontId::new(17.0, theme::bold())).color(len_color));
                 ui.label(
-                    RichText::new(if blue { "· Blaue Flagge: darf länger als 3 min sein" } else { "· max. 3 min laut Guideline" })
+                    RichText::new(if blue { "· Blue flag: may be longer than 3 min" } else { "· max. 3 min per guideline" })
                         .size(13.0)
                         .color(MUTED),
                 );
             });
             if total > MAX_VIDEO_S && !blue {
-                theme::note(ui, WARN, "Zeitfenster verkürzen oder optionale Sichten abwählen – nur Blue-Flag-Fälle dürfen länger sein.");
+                theme::note(ui, WARN, "Shorten the time window or deselect optional views – only blue flag cases may be longer.");
             }
             let done = self.reports_this_race();
             if !done.is_empty() {
                 let c = if done.len() >= 2 { WARN } else { MUTED };
                 let names: Vec<String> = done.iter().map(|e| e.reported.clone()).collect();
-                theme::note(ui, c, format!("{}Für dieses Rennen bereits {} Report(s) aufgenommen: {}", if done.len() >= 2 { "⚠ " } else { "" }, done.len(), names.join(", ")));
+                theme::note(ui, c, format!("{}Already recorded {} report(s) for this race: {}", if done.len() >= 2 { "⚠ " } else { "" }, done.len(), names.join(", ")));
                 if done.len() >= 2 {
-                    theme::hint(ui, "Laut Guideline sind pro Rennen höchstens 2 Reports erlaubt (Ausnahme: Langstreckenrennen).");
+                    theme::hint(ui, "Per the guideline at most 2 reports are allowed per race (exception: endurance races).");
                 }
             }
             if !self.cfg.obs_scene.is_empty() && !self.obs_scenes.is_empty() && !self.obs_scenes.contains(&self.cfg.obs_scene) {
-                theme::note(ui, WARN, format!("⚠ OBS-Szene „{}“ gibt es in OBS nicht (Einstellungen prüfen)", self.cfg.obs_scene));
+                theme::note(ui, WARN, format!("⚠ OBS scene \"{}\" does not exist in OBS (check the settings)", self.cfg.obs_scene));
             }
             for p in &problems {
                 theme::note(ui, DANGER, format!("✖ {p}"));
@@ -1676,7 +1685,7 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 if running {
-                    if theme::danger_button(ui, "Abbrechen (F9)").clicked() {
+                    if theme::danger_button(ui, "Cancel (F9)").clicked() {
                         if let Some(j) = &self.job {
                             j.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
                         }
@@ -1685,33 +1694,33 @@ impl App {
                         let g = j.progress.lock_ok();
                         ui.spinner();
                         if j.cancel.load(std::sync::atomic::Ordering::SeqCst) {
-                            ui.label(RichText::new("Wird abgebrochen … OBS wird beendet, Replay angehalten").color(WARN));
+                            ui.label(RichText::new("Cancelling … stopping OBS, pausing the replay").color(WARN));
                         } else {
-                            ui.label(RichText::new(format!("{}Schritt {}/{} · {}", if g.dry_run { "Probelauf · " } else { "" }, g.step, g.steps, g.current)).color(TEXT));
+                            ui.label(RichText::new(format!("{}Step {}/{} · {}", if g.dry_run { "Dry run · " } else { "" }, g.step, g.steps, g.current)).color(TEXT));
                         }
                     }
                     self.f9_pending = 0;
                 } else {
                     let can = problems.is_empty() && !views.is_empty();
-                    let mut start = theme::primary_button(ui, "Aufnahme starten", can).clicked();
+                    let mut start = theme::primary_button(ui, "Start recording", can).clicked();
                     if self.f9_pending > 0 {
                         self.f9_pending = 0;
                         if can {
                             start = true;
-                            self.f9_feedback("Aufnahme wird gestartet".into(), true, true);
+                            self.f9_feedback("Starting recording".into(), true, true);
                         } else {
-                            self.f9_feedback("Aufnahme nicht möglich – Hinweise im Tool prüfen".into(), false, true);
+                            self.f9_feedback("Cannot record – check the notes in the tool".into(), false, true);
                         }
                     }
                     if start {
                         self.start_job(acc, false);
                     }
-                    if outline_button(ui, "Probelauf", can).on_hover_text("Ablauf in ACC komplett durchspielen, ohne dass OBS aufnimmt").clicked() {
+                    if outline_button(ui, "Dry run", can).on_hover_text("Play through the whole sequence in ACC without OBS recording").clicked() {
                         self.start_job(acc, true);
                     }
                     let checking = self.check_rx.is_some();
-                    if outline_button(ui, "Startcheck", self.acc.is_some() && !checking)
-                        .on_hover_text("Prüft ACC, ACC-Fenster, OBS, Szene, Aufnahmeordner und Speicherplatz, ohne aufzunehmen. Läuft auch automatisch vor jeder Aufnahme.")
+                    if outline_button(ui, "Start check", self.acc.is_some() && !checking)
+                        .on_hover_text("Checks ACC, the ACC window, OBS, scene, recording folder and disk space without recording. Also runs automatically before every recording.")
                         .clicked()
                     {
                         self.run_startcheck(acc);
@@ -1724,7 +1733,7 @@ impl App {
             if !running {
                 if let Some(items) = &self.check_result {
                     ui.add_space(2.0);
-                    theme::subhead(ui, "Startcheck");
+                    theme::subhead(ui, "Start check");
                     for it in items {
                         let c = match it.level {
                             preflight::Level::Ok => ACCENT,
@@ -1736,23 +1745,23 @@ impl App {
                 }
                 if self.cfg.rename_files && !views.is_empty() {
                     let (stem, folder) = self.file_names(&segs, acc);
-                    theme::hint(ui, format!("Dateiname: {}{stem}", folder.map(|f| format!("{f}\\")).unwrap_or_default()));
+                    theme::hint(ui, format!("File name: {}{stem}", folder.map(|f| format!("{f}\\")).unwrap_or_default()));
                 }
             }
         });
 
-        // -------------------------------------------------------- Protokoll
+        // -------------------------------------------------------- Log
         if let Some(j) = &self.job {
             let g = j.progress.lock_ok();
-            theme::section(ui, "", "Protokoll", |ui| {
+            theme::section(ui, "", "Log", |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if small_button(ui, "Protokoll kopieren").clicked() {
+                    if small_button(ui, "Copy log").clicked() {
                         ui.ctx().copy_text(g.log.join("\n"));
                     }
                     if let Some(path) = g.output_path.as_ref().filter(|p| !p.is_empty() && !g.running) {
                         let name = std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                         ui.label(RichText::new(name).color(ACCENT));
-                        if small_button(ui, "Ordner öffnen").clicked() {
+                        if small_button(ui, "Open folder").clicked() {
                             show_in_folder(path);
                         }
                     }
@@ -1765,7 +1774,7 @@ impl App {
                         ui.set_width(ui.available_width());
                         egui::ScrollArea::vertical().id_salt("log").max_height(320.0).stick_to_bottom(true).show(ui, |ui| {
                             for l in &g.log {
-                                let color = if l.contains('✖') || l.contains("Abgebrochen") {
+                                let color = if l.contains('✖') || l.contains("Aborted") {
                                     DANGER
                                 } else if l.contains('⚠') {
                                     WARN
@@ -1783,7 +1792,7 @@ impl App {
     }
 }
 
-/// Eine Zeile im Aufnahmeplan: Nummer, Beschreibung, Kamera, Dauer.
+/// One row of the recording plan: number, description, camera, duration.
 fn plan_row(ui: &mut egui::Ui, num: &str, label: &str, cam: &str, secs: f32, ok: bool) {
     egui::Frame::new()
         .fill(theme::FIELD)
@@ -1810,7 +1819,7 @@ impl App {
     fn settings_ui(&mut self, ui: &mut egui::Ui, acc: &AccState) {
         // -------------------------------------------------------- ACC
         theme::section(ui, "", "ACC Broadcasting", |ui| {
-            theme::hint(ui, "Verbindung zur Broadcasting-Schnittstelle von ACC (Dokumente\\Assetto Corsa Competizione\\Config\\broadcasting.json).");
+            theme::hint(ui, "Connection to the ACC broadcasting interface (Documents\\Assetto Corsa Competizione\\Config\\broadcasting.json).");
             egui::Grid::new("accs").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                 theme::field_label(ui, "Host");
                 ui.add(text_field(&mut self.cfg.acc_host));
@@ -1826,15 +1835,15 @@ impl App {
                 ui.end_row();
             });
             ui.horizontal_wrapped(|ui| {
-                if outline_button(ui, "Verbinden", true).clicked() {
+                if outline_button(ui, "Connect", true).clicked() {
                     self.cfg.save();
                     self.connect_acc();
                 }
-                if ui.button("Aus broadcasting.json lesen").pulse().clicked() {
+                if ui.button("Read from broadcasting.json").pulse().clicked() {
                     match acc::read_broadcasting_json() {
                         Ok(b) => {
                             if b.port == 0 {
-                                self.acc_info = "broadcasting.json: Port ist 0 – Broadcasting deaktiviert".into();
+                                self.acc_info = "broadcasting.json: port is 0 – broadcasting disabled".into();
                             } else {
                                 self.cfg.acc_port = b.port;
                                 self.cfg.acc_connection_password = b.connection_password;
@@ -1847,8 +1856,8 @@ impl App {
                     }
                 }
                 if ui
-                    .button("broadcasting.json schreiben")
-                    .on_hover_text("Schreibt Port und Passwörter von oben in die ACC-Konfiguration (Backup wird angelegt). ACC danach neu starten.")
+                    .button("Write broadcasting.json")
+                    .on_hover_text("Writes the port and passwords above into the ACC configuration (a backup is created). Restart ACC afterwards.")
                     .clicked()
                 {
                     let b = acc::BroadcastingJson {
@@ -1857,7 +1866,7 @@ impl App {
                         command_password: self.cfg.acc_command_password.clone(),
                     };
                     self.acc_info = match acc::write_broadcasting_json(&b) {
-                        Ok(p) => format!("Geschrieben: {} – ACC neu starten", p.display()),
+                        Ok(p) => format!("Written: {} – restart ACC", p.display()),
                         Err(e) => e,
                     };
                 }
@@ -1870,7 +1879,7 @@ impl App {
 
         // -------------------------------------------------------- OBS
         theme::section(ui, "", "OBS WebSocket", |ui| {
-            theme::hint(ui, "OBS 28 oder neuer: Werkzeuge → WebSocket-Server-Einstellungen → aktivieren.");
+            theme::hint(ui, "OBS 28 or newer: Tools → WebSocket Server Settings → enable.");
             egui::Grid::new("obss").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                 theme::field_label(ui, "Host");
                 ui.add(text_field(&mut self.cfg.obs_host));
@@ -1878,12 +1887,12 @@ impl App {
                 theme::field_label(ui, "Port");
                 ui.add(egui::DragValue::new(&mut self.cfg.obs_port));
                 ui.end_row();
-                theme::field_label(ui, "Passwort");
+                theme::field_label(ui, "Password");
                 ui.add(text_field(&mut self.cfg.obs_password).password(true));
                 ui.end_row();
             });
             ui.horizontal_wrapped(|ui| {
-                if outline_button(ui, "Verbindung testen", self.obs_rx.is_none()).clicked() {
+                if outline_button(ui, "Test connection", self.obs_rx.is_none()).clicked() {
                     self.cfg.save();
                     self.test_obs();
                 }
@@ -1893,41 +1902,41 @@ impl App {
                 }
             });
             ui.add_space(4.0);
-            theme::field_label(ui, "Szene für Reports (wird vor der Aufnahme aktiviert)");
+            theme::field_label(ui, "Scene for reports (activated before recording)");
             ui.horizontal_wrapped(|ui| {
-                let shown = if self.cfg.obs_scene.is_empty() { "(nicht ändern)".to_string() } else { self.cfg.obs_scene.clone() };
+                let shown = if self.cfg.obs_scene.is_empty() { "(don't change)".to_string() } else { self.cfg.obs_scene.clone() };
                 egui::ComboBox::from_id_salt("obs_scene").selected_text(shown).width(260.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.cfg.obs_scene, String::new(), "(nicht ändern)");
+                    ui.selectable_value(&mut self.cfg.obs_scene, String::new(), "(don't change)");
                     for sc in &self.obs_scenes {
                         ui.selectable_value(&mut self.cfg.obs_scene, sc.clone(), sc);
                     }
                 });
                 if self.obs_scenes.is_empty() {
-                    ui.label(RichText::new("Szenen erscheinen nach „Verbindung testen“").size(12.5).color(MUTED));
+                    ui.label(RichText::new("Scenes appear after \"Test connection\"").size(12.5).color(MUTED));
                 } else if !self.obs_current_scene.is_empty() {
-                    ui.label(RichText::new(format!("aktiv: {}", self.obs_current_scene)).size(12.5).color(MUTED));
+                    ui.label(RichText::new(format!("active: {}", self.obs_current_scene)).size(12.5).color(MUTED));
                 }
             });
             if !self.obs_dir.is_empty() {
-                theme::hint(ui, format!("Aufnahmeordner: {}", self.obs_dir));
+                theme::hint(ui, format!("Recording folder: {}", self.obs_dir));
             }
-            theme::hint(ui, "Pausieren zwischen den Sichten geht nur, wenn die Aufnahme in OBS einen eigenen Encoder nutzt (nicht „Gleich wie Stream“). Sonst „Pause zwischen den Sichten“ abschalten.");
+            theme::hint(ui, "Pausing between views only works if the recording in OBS uses its own encoder (not \"Same as stream\"). Otherwise turn off \"Pause between views\".");
         });
 
-        // -------------------------------------------------------- Dateien & Tastenkürzel
-        theme::section(ui, "", "Dateien & Tastenkürzel", |ui| {
-            ui.checkbox(&mut self.cfg.rename_files, "Fertige Aufnahme automatisch umbenennen und in einen Ordner pro Event verschieben");
+        // -------------------------------------------------------- Files & hotkeys
+        theme::section(ui, "", "Files & hotkeys", |ui| {
+            ui.checkbox(&mut self.cfg.rename_files, "Automatically rename the finished recording and move it into a folder per event");
             if self.cfg.rename_files {
                 egui::Grid::new("names").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                    theme::field_label(ui, "Dateiname");
+                    theme::field_label(ui, "File name");
                     ui.add(text_field(&mut self.cfg.file_template).desired_width(420.0));
                     ui.end_row();
-                    theme::field_label(ui, "Ordner pro Event");
-                    ui.add(text_field(&mut self.cfg.folder_template).desired_width(420.0).hint_text("leer = kein Unterordner"));
+                    theme::field_label(ui, "Folder per event");
+                    ui.add(text_field(&mut self.cfg.folder_template).desired_width(420.0).hint_text("empty = no subfolder"));
                     ui.end_row();
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if small_button(ui, "Standard").on_hover_text("Beide Vorlagen auf den Standard zurücksetzen").clicked() {
+                    if small_button(ui, "Default").on_hover_text("Reset both templates to the default").clicked() {
                         self.cfg.file_template = naming::DEFAULT_FILE_TEMPLATE.into();
                         self.cfg.folder_template = naming::DEFAULT_FOLDER_TEMPLATE.into();
                     }
@@ -1935,42 +1944,42 @@ impl App {
                     let tpl = if self.cfg.file_template.trim().is_empty() { naming::DEFAULT_FILE_TEMPLATE } else { self.cfg.file_template.as_str() };
                     let folder = naming::render(&self.cfg.folder_template, &ex);
                     ui.label(
-                        RichText::new(format!("Beispiel: {}{}.mkv", if folder.is_empty() { String::new() } else { format!("{folder}\\") }, naming::render(tpl, &ex)))
+                        RichText::new(format!("Example: {}{}.mkv", if folder.is_empty() { String::new() } else { format!("{folder}\\") }, naming::render(tpl, &ex)))
                             .size(12.5)
                             .color(MUTED),
                     );
                 });
                 let list: Vec<String> = naming::PLACEHOLDERS.iter().map(|(k, d)| format!("{k} {d}")).collect();
-                theme::hint(ui, format!("Platzhalter: {}. Fehlt ein Wert (z. B. ohne LFM-Session), fällt der Platzhalter weg. Unzulässige Zeichen werden ersetzt, vorhandene Dateien nie überschrieben (_2, _3 …). Der Ordner liegt im OBS-Aufnahmeordner.", list.join(" · ")));
+                theme::hint(ui, format!("Placeholders: {}. If a value is missing (e.g. without an LFM session), the placeholder is dropped. Invalid characters are replaced, existing files are never overwritten (_2, _3 …). The folder is created inside the OBS recording folder.", list.join(" · ")));
             }
-            ui.checkbox(&mut self.cfg.hotkey_f9, "Globales Tastenkürzel F9 (auch direkt in ACC)");
+            ui.checkbox(&mut self.cfg.hotkey_f9, "Global F9 hotkey (works directly in ACC too)");
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.cfg.f9_sound, "Bestätigungston bei F9 und am Ende einer Aufnahme");
-                ui.checkbox(&mut self.cfg.f9_toast, "Einblendung über ACC bei F9 und am Ende einer Aufnahme");
-                if small_button(ui, "Testen").clicked() {
-                    self.f9_feedback("Vorfall 1 markiert · 05:12.4 (Test)".into(), true, true);
+                ui.checkbox(&mut self.cfg.f9_sound, "Confirmation sound on F9 and at the end of a recording");
+                ui.checkbox(&mut self.cfg.f9_toast, "Overlay on top of ACC on F9 and at the end of a recording");
+                if small_button(ui, "Test").clicked() {
+                    self.f9_feedback("Incident 1 marked · 05:12.4 (test)".into(), true, true);
                 }
             });
             if self.cfg.f9_sound {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Lautstärke").color(MUTED));
+                    ui.label(RichText::new("Volume").color(MUTED));
                     let r = ui.add(egui::Slider::new(&mut self.cfg.f9_volume, 1..=100).suffix(" %"));
-                    // Beim Loslassen kurz vorspielen
+                    // Play a short preview on release
                     if r.drag_stopped() || (r.changed() && !r.dragged()) {
                         hotkey::beep(true, self.cfg.f9_volume);
                     }
                 });
             }
-            theme::hint(ui, "F9: Einzelner Vorfall → Aufnahme starten · Mehrere Vorfälle → Vorfall markieren · Blaue Flagge → Rundenstart/-ende setzen. Änderung wirkt nach Neustart des Tools.");
+            theme::hint(ui, "F9: single incident → start recording · multiple incidents → mark incident · blue flag → set lap start/end. Changes take effect after restarting the tool.");
             if !self.f9_status.is_empty() {
                 theme::note(ui, WARN, format!("⚠ {}", self.f9_status));
             } else if self.f9_rx.is_some() {
-                theme::note(ui, ACCENT, "✔ F9 ist aktiv");
+                theme::note(ui, ACCENT, "✔ F9 is active");
             }
             if !self.history.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("{} Report(s) im Zähler gespeichert", self.history.len())).color(MUTED));
-                    if small_button(ui, "Zähler leeren").clicked() {
+                    ui.label(RichText::new(format!("{} report(s) stored in the counter", self.history.len())).color(MUTED));
+                    if small_button(ui, "Clear counter").clicked() {
                         self.history.clear();
                         config::save_history(&self.history);
                     }
@@ -1978,53 +1987,53 @@ impl App {
             }
         });
 
-        // -------------------------------------------------------- Fahrer & Kameras
-        theme::section(ui, "", "Fahrer & Kameras", |ui| {
-            theme::field_label(ui, "Meine Steam-ID (wählt dein Auto nach dem Laden der LFM-Entrylist automatisch aus)");
+        // -------------------------------------------------------- Drivers & cameras
+        theme::section(ui, "", "Drivers & cameras", |ui| {
+            theme::field_label(ui, "My Steam ID (selects your car automatically after loading the LFM entry list)");
             ui.add(text_field(&mut self.cfg.my_steam_id).hint_text("7656119…").desired_width(260.0));
             ui.add_space(4.0);
-            theme::hint(ui, "Kameras werden aus ACC gelesen, sobald die Verbindung steht.");
-            theme::field_label(ui, "Pflichtsicht (Far Chase)");
+            theme::hint(ui, "Cameras are read from ACC once the connection is up.");
+            theme::field_label(ui, "Mandatory view (Far Chase)");
             camera_combo(ui, "cam_chase", &mut self.cfg.cam_chase, acc);
-            theme::field_label(ui, "Cockpit (Lenkrad sichtbar)");
+            theme::field_label(ui, "Cockpit (steering wheel visible)");
             camera_combo(ui, "cam_cockpit", &mut self.cfg.cam_cockpit, acc);
-            theme::field_label(ui, "Von oben (optional)");
+            theme::field_label(ui, "Top view (optional)");
             ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut self.cfg.top_f7, true, "F7 – freie Kamera senkrecht von oben");
-                ui.radio_value(&mut self.cfg.top_f7, false, "ACC-Kamera");
+                ui.radio_value(&mut self.cfg.top_f7, true, "F7 – free camera straight from above");
+                ui.radio_value(&mut self.cfg.top_f7, false, "ACC camera");
             });
             if self.cfg.top_f7 {
                 ui.horizontal_wrapped(|ui| {
-                    ui.radio_value(&mut self.cfg.f7_manual, false, "Automatisch einrichten");
-                    ui.radio_value(&mut self.cfg.f7_manual, true, "Selbst einstellen (Hinweisfenster)");
+                    ui.radio_value(&mut self.cfg.f7_manual, false, "Set up automatically");
+                    ui.radio_value(&mut self.cfg.f7_manual, true, "Adjust myself (prompt window)");
                 });
             }
             if self.cfg.top_f7 && self.cfg.f7_manual {
-                theme::hint(ui, "Vor der Sicht von oben hält das Tool das Replay an und zeigt ein Fenster, das immer im Vordergrund bleibt. Du stellst die freie Kamera in ACC selbst ein und bestätigst mit OK – danach läuft die Aufnahme weiter.");
+                theme::hint(ui, "Before the top view the tool pauses the replay and shows a window that stays on top. You set up the free camera in ACC yourself and confirm with OK – then the recording continues.");
             }
             if self.cfg.top_f7 && !self.cfg.f7_manual {
-                theme::hint(ui, "Das Tool drückt F7, neigt die Kamera mit gehaltener linker Maustaste ganz nach unten, stellt sie mit dem Mausrad schneller und fährt sie mit gehaltenem Pfeil runter aus dem Auto nach oben. Die Haltedauer bestimmt die Höhe.");
+                theme::hint(ui, "The tool presses F7, tilts the camera all the way down while holding the left mouse button, speeds it up with the mouse wheel and moves it up out of the car by holding arrow down. The hold time sets the height.");
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Höhe: Pfeil runter halten").color(MUTED));
+                    ui.label(RichText::new("Height: hold arrow down").color(MUTED));
                     ui.add(egui::DragValue::new(&mut self.cfg.f7_back_ms).range(0..=10000).speed(20).suffix(" ms"));
-                    ui.label(RichText::new("Tempo: Mausrad hoch").color(MUTED));
-                    ui.add(egui::DragValue::new(&mut self.cfg.f7_wheel).range(0..=20).suffix(" Rasten"))
-                        .on_hover_text("Mausrad-Rasten nach oben vor dem Hochfahren. Jede Raste macht die F7-Kamera schneller – die Haltedauer für die Höhe dann ggf. kürzer stellen.");
-                    ui.label(RichText::new("Maus nach unten").color(MUTED));
+                    ui.label(RichText::new("Speed: mouse wheel up").color(MUTED));
+                    ui.add(egui::DragValue::new(&mut self.cfg.f7_wheel).range(0..=20).suffix(" notches"))
+                        .on_hover_text("Mouse wheel notches up before moving up. Each notch makes the F7 camera faster – shorten the hold time for the height if needed.");
+                    ui.label(RichText::new("Mouse down").color(MUTED));
                     ui.add(egui::DragValue::new(&mut self.cfg.f7_mouse_px).range(200..=20000).speed(50).suffix(" px"));
-                    ui.label(RichText::new("Drehung seitlich").color(MUTED));
+                    ui.label(RichText::new("Sideways rotation").color(MUTED));
                     ui.add(egui::DragValue::new(&mut self.cfg.f7_yaw_px).range(-5000..=5000).speed(10).suffix(" px"))
-                        .on_hover_text("Dreht die Kamera vor dem Neigen. Positiv = nach rechts, negativ = nach links. So einstellen, dass das Auto im Bild senkrecht steht.");
+                        .on_hover_text("Rotates the camera before tilting. Positive = right, negative = left. Adjust so the car is vertical in the picture.");
                     let (px, yaw, ms, wheel, click_y) = (self.cfg.f7_mouse_px, self.cfg.f7_yaw_px, self.cfg.f7_back_ms, self.cfg.f7_wheel, self.cfg.free_click_y);
-                    if ui.button("Test").pulse().on_hover_text("Holt ACC nach vorn und richtet die F7-Kamera auf das Auto im Fokus ein").clicked() {
-                        self.run_replay_test("F7-Kamera", move |_| {
+                    if ui.button("Test").pulse().on_hover_text("Brings ACC to the front and sets up the F7 camera on the focused car").clicked() {
+                        self.run_replay_test("F7 camera", move |_| {
                             keys::click_free_area(click_y);
                             std::thread::sleep(Duration::from_millis(300));
                             recorder::setup_f7_camera(px, yaw, ms, wheel, click_y);
-                            // Kameratempo gleich wieder zurück (wie nach einer Aufnahme), sonst wird es bei jedem Test schneller
+                            // Reset the camera speed right away (like after a recording), otherwise it gets faster with every test
                             std::thread::sleep(Duration::from_millis(1500));
                             recorder::f7_wheel_back(click_y, wheel);
-                            "F7 + Maus + Pfeil runter gesendet – passt die Höhe?".into()
+                            "F7 + mouse + arrow down sent – is the height right?".into()
                         });
                     }
                 });
@@ -2034,55 +2043,55 @@ impl App {
             }
         });
 
-        // -------------------------------------------------------- Ablauf
-        theme::section(ui, "", "Ablauf & Standings", |ui| {
+        // -------------------------------------------------------- Sequence
+        theme::section(ui, "", "Sequence & standings", |ui| {
             egui::Grid::new("ablauf").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                theme::field_label(ui, "Vorlauf vor jeder Sicht");
+                theme::field_label(ui, "Pre-roll before each view");
                 ui.add(egui::DragValue::new(&mut self.cfg.preroll_s).range(1.0..=10.0).speed(0.1).suffix(" s"));
                 ui.end_row();
-                theme::field_label(ui, "Standings (TAB) vor der ersten Sicht");
+                theme::field_label(ui, "Standings (TAB) before the first view");
                 ui.add(egui::DragValue::new(&mut self.cfg.standings_tab_s).range(0.0..=10.0).speed(0.1).suffix(" s"));
                 ui.end_row();
-                theme::field_label(ui, "Klick ins Bild (blendet Leiste aus)");
-                ui.add(egui::Slider::new(&mut self.cfg.free_click_y, 0.1..=0.8).custom_formatter(|v, _| format!("{:.0} % Höhe", v * 100.0)))
-                    .on_hover_text("Anteil der Fensterhöhe von oben, horizontal immer Bildmitte. Die Stelle sollte frei von HUD-Elementen sein.");
+                theme::field_label(ui, "Click into the picture (hides the bar)");
+                ui.add(egui::Slider::new(&mut self.cfg.free_click_y, 0.1..=0.8).custom_formatter(|v, _| format!("{:.0} % height", v * 100.0)))
+                    .on_hover_text("Share of the window height from the top, horizontally always the center. The spot should be free of HUD elements.");
                 ui.end_row();
-                theme::field_label(ui, "HUD-Seite setzen");
+                theme::field_label(ui, "Set HUD page");
                 egui::ComboBox::from_id_salt("hud")
-                    .selected_text(if self.cfg.hud_page.is_empty() { "nicht ändern".to_string() } else { self.cfg.hud_page.clone() })
+                    .selected_text(if self.cfg.hud_page.is_empty() { "don't change".to_string() } else { self.cfg.hud_page.clone() })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.cfg.hud_page, String::new(), "nicht ändern");
+                        ui.selectable_value(&mut self.cfg.hud_page, String::new(), "don't change");
                         for p in &acc.hud_pages {
                             ui.selectable_value(&mut self.cfg.hud_page, p.clone(), p);
                         }
                     });
                 ui.end_row();
             });
-            theme::hint(ui, "Standings werden als eigener Abschnitt vor der ersten Sicht gezeigt. 0 = aus.");
+            theme::hint(ui, "Standings are shown as a separate section before the first view. 0 = off.");
             ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut self.cfg.standings_toggle, false, "TAB halten");
-                ui.radio_value(&mut self.cfg.standings_toggle, true, "TAB an/aus (einmal drücken)");
+                ui.radio_value(&mut self.cfg.standings_toggle, false, "Hold TAB");
+                ui.radio_value(&mut self.cfg.standings_toggle, true, "TAB on/off (press once)");
             });
-            ui.checkbox(&mut self.cfg.pause_between_views, "Aufnahme zwischen den Sichten pausieren (saubere Schnitte)");
-            ui.checkbox(&mut self.cfg.focus_acc, "ACC-Fenster vor dem Start in den Vordergrund holen");
+            ui.checkbox(&mut self.cfg.pause_between_views, "Pause the recording between views (clean cuts)");
+            ui.checkbox(&mut self.cfg.focus_acc, "Bring the ACC window to the front before starting");
             let toggle = self.cfg.standings_toggle;
             let secs = self.cfg.standings_tab_s.max(1.0);
             let gap = self.cfg.bar_gap_ms;
             let click_y = self.cfg.free_click_y;
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Standings testen:").color(MUTED));
-                if ui.button("TAB").pulse().on_hover_text("Holt ACC nach vorn und blendet die Standings ein und wieder aus").clicked() {
+                ui.label(RichText::new("Test standings:").color(MUTED));
+                if ui.button("TAB").pulse().on_hover_text("Brings ACC to the front and shows and hides the standings").clicked() {
                     self.run_replay_test("Standings (TAB)", move |_| {
                         send_tab(toggle, secs);
-                        "TAB gesendet – waren die Standings zu sehen?".into()
+                        "TAB sent – were the standings visible?".into()
                     });
                 }
                 if ui
-                    .button("Wie bei Aufnahme")
-                    .on_hover_text("Pause/Play in der Leiste (2× Enter), Klick ins Bild, kurz warten, erneut Klick, dann TAB")
+                    .button("As in recording")
+                    .on_hover_text("Pause/Play in the bar (2× Enter), click into the picture, wait briefly, click again, then TAB")
                     .clicked()
                 {
-                    self.run_replay_test("Standings nach Leiste", move |_| {
+                    self.run_replay_test("Standings after bar", move |_| {
                         recorder::bar::goto(recorder::bar::PAUSE, gap, click_y);
                         recorder::bar::enter(gap);
                         std::thread::sleep(Duration::from_millis(400));
@@ -2092,23 +2101,23 @@ impl App {
                         keys::click_free_area(click_y);
                         std::thread::sleep(Duration::from_millis(400));
                         send_tab(toggle, secs);
-                        "Leiste + TAB gesendet – waren die Standings zu sehen?".into()
+                        "Bar + TAB sent – were the standings visible?".into()
                     });
                 }
             });
             self.test_result_ui(ui);
         });
 
-        // -------------------------------------------------------- Replay-Steuerung
+        // -------------------------------------------------------- Replay control
         self.replay_control_ui(ui, acc);
 
-        // -------------------------------------------------------- Diagnose
-        theme::section(ui, "", "Diagnose", |ui| {
+        // -------------------------------------------------------- Diagnostics
+        theme::section(ui, "", "Diagnostics", |ui| {
             let c = &acc.packet_counts;
             ui.add(
                 egui::Label::new(
                     RichText::new(format!(
-                        "Registrierung {} · Realtime {} · Car-Updates {}\nEntry-List {} · Fahrzeugdaten {} · Track {}\nEntry-List angefordert: {}× · Fahrzeuge: {}/{} bekannt",
+                        "Registration {} · realtime {} · car updates {}\nEntry list {} · car data {} · track {}\nEntry list requested: {}× · cars: {}/{} known",
                         c[1], c[2], c[3], c[4], c[6], c[5], acc.entry_list_requests, acc.known_cars(), acc.cars.len()
                     ))
                     .monospace()
@@ -2117,20 +2126,20 @@ impl App {
                 .wrap(),
             );
             if let Some(e) = &acc.last_parse_error {
-                theme::note(ui, DANGER, format!("Letzter Paketfehler: {e}"));
+                theme::note(ui, DANGER, format!("Last packet error: {e}"));
             }
         });
 
         ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, "Einstellungen speichern", true).clicked() {
+            if theme::primary_button(ui, "Save settings", true).clicked() {
                 self.cfg.save();
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("lfmrr_saved"), Instant::now()));
             }
             let saved = ui.ctx().data(|d| d.get_temp::<Instant>(egui::Id::new("lfmrr_saved")));
             if saved.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
-                theme::note(ui, ACCENT, "✔ Gespeichert");
+                theme::note(ui, ACCENT, "✔ Saved");
             } else {
-                theme::hint(ui, "Wird auch beim Schließen automatisch gespeichert.");
+                theme::hint(ui, "Also saved automatically on close.");
             }
         });
     }
@@ -2150,114 +2159,114 @@ impl App {
     }
 
     fn replay_control_ui(&mut self, ui: &mut egui::Ui, acc: &AccState) {
-        theme::section(ui, "", "Replay-Steuerung", |ui| {
-            theme::hint(ui, "Gespeicherte Replays nehmen keine direkten ACC-Befehle an. Dann bedient das Tool die Replay-Leiste über die Tastatur. Bei jedem Test wird ACC kurz in den Vordergrund geholt.");
+        theme::section(ui, "", "Replay control", |ui| {
+            theme::hint(ui, "Saved replays do not accept direct ACC commands. In that case the tool operates the replay bar via the keyboard. Each test briefly brings ACC to the front.");
             egui::Grid::new("replay").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                theme::field_label(ui, "Modus");
+                theme::field_label(ui, "Mode");
                 ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_id_salt("replay_mode")
                         .selected_text(match self.cfg.replay_mode {
-                            ReplayMode::Keys => "Nur Tastatur",
-                            ReplayMode::Api => "Nur direkte ACC-Befehle",
-                            ReplayMode::Auto => "Automatisch",
+                            ReplayMode::Keys => "Keyboard only",
+                            ReplayMode::Api => "Direct ACC commands only",
+                            ReplayMode::Auto => "Automatic",
                         })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.cfg.replay_mode, ReplayMode::Auto, "Automatisch")
-                                .on_hover_text("Gespeichertes Replay (keine Fahrzeugliste von ACC) → Tastatur, sonst direkte Befehle");
-                            ui.selectable_value(&mut self.cfg.replay_mode, ReplayMode::Keys, "Nur Tastatur");
-                            ui.selectable_value(&mut self.cfg.replay_mode, ReplayMode::Api, "Nur direkte ACC-Befehle");
+                            ui.selectable_value(&mut self.cfg.replay_mode, ReplayMode::Auto, "Automatic")
+                                .on_hover_text("Saved replay (no car list from ACC) → keyboard, otherwise direct commands");
+                            ui.selectable_value(&mut self.cfg.replay_mode, ReplayMode::Keys, "Keyboard only");
+                            ui.selectable_value(&mut self.cfg.replay_mode, ReplayMode::Api, "Direct ACC commands only");
                         });
                     if self.cfg.replay_mode == ReplayMode::Auto && acc.connected {
                         let detected = acc.realtime.replay_playing && acc.known_cars() == 0;
-                        ui.label(RichText::new(if detected { "→ gespeichertes Replay: Tastatur" } else { "→ Session: direkte Befehle" }).size(13.0).color(MUTED));
+                        ui.label(RichText::new(if detected { "→ saved replay: keyboard" } else { "→ session: direct commands" }).size(13.0).color(MUTED));
                     }
                 });
                 ui.end_row();
-                theme::field_label(ui, "Play/Pause-Taste");
+                theme::field_label(ui, "Play/Pause key");
                 ui.horizontal_wrapped(|ui| {
-                    let txt = if self.capturing_key { "Taste drücken … (Esc = Abbruch)".to_string() } else { self.cfg.key_play_pause.label() };
-                    if ui.button(txt).pulse().on_hover_text("Optional. Klicken und die Taste drücken, die in ACC Play/Pause ist. Leer = Pause über die Leiste.").clicked() {
+                    let txt = if self.capturing_key { "Press a key … (Esc = cancel)".to_string() } else { self.cfg.key_play_pause.label() };
+                    if ui.button(txt).pulse().on_hover_text("Optional. Click and press the key that is Play/Pause in ACC. Empty = pause via the bar.").clicked() {
                         self.capturing_key = true;
                     }
                     if ui.add_enabled(!self.cfg.key_play_pause.is_empty(), egui::Button::new("Test")).clicked() {
                         let k = self.cfg.key_play_pause.clone();
                         self.run_replay_test("Play/Pause", move |_| {
                             k.tap(60);
-                            "Taste gesendet".into()
+                            "Key sent".into()
                         });
                     }
                 });
                 ui.end_row();
-                theme::field_label(ui, "Pause zwischen Tastendrücken");
+                theme::field_label(ui, "Pause between key presses");
                 ui.add(egui::DragValue::new(&mut self.cfg.bar_gap_ms).range(30..=500).suffix(" ms"));
                 ui.end_row();
             });
-            ui.checkbox(&mut self.cfg.use_replay_bar, "Replay-Leiste nutzen (Pfeile + Enter für −5 s und Play, Shift + Pfeile für den Autowechsel)");
+            ui.checkbox(&mut self.cfg.use_replay_bar, "Use the replay bar (arrows + Enter for −5 s and Play, Shift + arrows to switch cars)");
 
-            theme::subhead(ui, "Leiste testen");
+            theme::subhead(ui, "Test the bar");
             let gap = self.cfg.bar_gap_ms;
             let click_y = self.cfg.free_click_y;
             ui.horizontal_wrapped(|ui| {
                 if ui.button("−5 Seconds").pulse().clicked() {
-                    self.run_replay_test("Leiste −5 s", move |_| {
+                    self.run_replay_test("Bar −5 s", move |_| {
                         recorder::bar::goto(recorder::bar::MINUS5, gap, click_y);
                         recorder::bar::enter(gap);
-                        "Pfeile + Enter gesendet".into()
+                        "Arrows + Enter sent".into()
                     });
                 }
                 if ui.button("Pause/Play").pulse().clicked() {
-                    self.run_replay_test("Leiste Pause", move |_| {
+                    self.run_replay_test("Bar pause", move |_| {
                         recorder::bar::goto(recorder::bar::PAUSE, gap, click_y);
                         recorder::bar::enter(gap);
-                        "Pfeile + Enter gesendet".into()
+                        "Arrows + Enter sent".into()
                     });
                 }
-                if ui.button("Nächstes Auto (Shift+Rechts)").pulse().clicked() {
-                    self.run_replay_test("Nächstes Auto", move |_| {
+                if ui.button("Next car (Shift+Right)").pulse().clicked() {
+                    self.run_replay_test("Next car", move |_| {
                         recorder::bar::next_car(gap);
-                        "Shift+Pfeil rechts gesendet".into()
+                        "Shift+arrow right sent".into()
                     });
                 }
-                if ui.button("Eigenes Auto (Shift+Hoch)").pulse().clicked() {
-                    self.run_replay_test("Eigenes Auto", move |_| {
+                if ui.button("Own car (Shift+Up)").pulse().clicked() {
+                    self.run_replay_test("Own car", move |_| {
                         recorder::bar::own_car(gap);
-                        "Shift+Pfeil hoch gesendet".into()
+                        "Shift+arrow up sent".into()
                     });
                 }
             });
 
-            theme::subhead(ui, "Direkte ACC-Befehle testen");
+            theme::subhead(ui, "Test direct ACC commands");
             if self.test_focus_idx < 0 {
                 self.test_focus_idx = acc.realtime.focused_car_index.max(0);
             }
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Fokus auf Index").color(MUTED));
+                ui.label(RichText::new("Focus on index").color(MUTED));
                 ui.add(egui::DragValue::new(&mut self.test_focus_idx).range(0..=2000));
-                if ui.add_enabled(acc.connected, egui::Button::new("Test")).on_hover_text("Probiert den Index so und ±1000").clicked() {
+                if ui.add_enabled(acc.connected, egui::Button::new("Test")).on_hover_text("Tries the index as is and ±1000").clicked() {
                     let idx = self.test_focus_idx as u16;
-                    self.run_replay_test("Fokus", move |a| {
+                    self.run_replay_test("Focus", move |a| {
                         let c = std::sync::atomic::AtomicBool::new(false);
                         match recorder::focus_car(a, idx, None, &c) {
-                            Ok(Some(v)) => format!("✔ ACC hat gewechselt (akzeptiert Index {v})"),
-                            Ok(None) => "✖ kein Wechsel".into(),
+                            Ok(Some(v)) => format!("✔ ACC switched (accepts index {v})"),
+                            Ok(None) => "✖ no switch".into(),
                             Err(e) => e,
                         }
                     });
                 }
                 ui.add_space(12.0);
                 if ui
-                    .add_enabled(acc.connected, egui::Button::new("Replay-Sprung 15 s zurück"))
-                    .on_hover_text("Probiert Replay-Zeit und Session-Zeit als Basis")
+                    .add_enabled(acc.connected, egui::Button::new("Replay jump 15 s back"))
+                    .on_hover_text("Tries replay time and session time as the base")
                     .clicked()
                 {
-                    self.run_replay_test("Replay-Sprung", move |a| {
+                    self.run_replay_test("Replay jump", move |a| {
                         let c = std::sync::atomic::AtomicBool::new(false);
                         let rt = a.snapshot().realtime;
                         let target = rt.current_time_ms() - 15000.0;
                         let cam = (rt.camera_set.clone(), rt.camera.clone());
                         match recorder::seek_replay(a, target, 20000.0, rt.focused_car_index.max(0), (&cam.0, &cam.1), None, &c) {
-                            Ok(Some(b)) => format!("✔ Sprung funktioniert ({b:?}-Zeit)"),
-                            Ok(None) => "✖ kein Sprung".into(),
+                            Ok(Some(b)) => format!("✔ Jump works ({b:?} time)"),
+                            Ok(None) => "✖ no jump".into(),
                             Err(e) => e,
                         }
                     });
@@ -2297,11 +2306,11 @@ mod acc_list_tests {
     fn builds_list_from_acc() {
         let mut st = AccState::default();
         st.track_name = "spa".into();
-        st.cars.insert(0, AccCar { car_index: 0, race_number: 22, car_model: 1, team_name: "T".into(), drivers: vec!["Max Muster".into(), "Eva Beispiel".into()] });
+        st.cars.insert(0, AccCar { car_index: 0, race_number: 22, car_model: 1, team_name: "T".into(), drivers: vec!["John Doe".into(), "Jane Example".into()] });
         st.cars.insert(1, AccCar { car_index: 1, race_number: 7, car_model: 1, team_name: "Team X".into(), drivers: vec![] });
         let s = super::session_from_acc(&st).unwrap();
         assert_eq!(s.drivers[0].display(), "#7 Team X");
-        assert_eq!(s.drivers[1].display(), "#22 Max Muster / Eva Beispiel");
+        assert_eq!(s.drivers[1].display(), "#22 John Doe / Jane Example");
         assert!(super::session_from_acc(&AccState::default()).is_none());
     }
 }
@@ -2317,15 +2326,15 @@ mod focus_tests {
         acc.connected = true;
         let (mut session, mut map, mut extra) = (None, HashMap::new(), Vec::new());
 
-        // Ohne Liste: Fahrzeug wird als ACC-Index angelegt
+        // Without a list: the car is added as an ACC index
         acc.realtime.focused_car_index = 7;
         let mut me = None;
         take_focus(&mut me, &acc, &mut session, &mut map, &mut extra);
         assert_eq!(me, Some(-8));
         assert_eq!(resolve_car(&acc, &map, -8), Some(7));
-        assert_eq!(session.as_ref().unwrap().drivers[0].display(), "Fahrzeug ACC-Index 7");
+        assert_eq!(session.as_ref().unwrap().drivers[0].display(), "Car ACC index 7");
 
-        // Mit LFM-Fahrer, der in ACC fehlt: Verknüpfung
+        // With an LFM driver missing in ACC: link
         session.as_mut().unwrap().drivers.push(LfmDriver { race_number: 44, first_name: "A".into(), last_name: "B".into(), ..Default::default() });
         acc.realtime.focused_car_index = 3;
         let mut reported = Some(44);
@@ -2333,14 +2342,14 @@ mod focus_tests {
         assert_eq!(reported, Some(44));
         assert_eq!(resolve_car(&acc, &map, 44), Some(3));
 
-        // Umverknüpfen auf ein anderes Fahrzeug
+        // Relink to another car
         acc.realtime.focused_car_index = 5;
         take_focus(&mut reported, &acc, &mut session, &mut map, &mut extra);
         assert_eq!(resolve_car(&acc, &map, 44), Some(5));
     }
 }
 
-/// Ergebnis des OBS-Checks
+/// Result of the OBS check
 #[derive(Default)]
 struct ObsInfo {
     status: String,
@@ -2349,7 +2358,7 @@ struct ObsInfo {
     dir: String,
 }
 
-/// Öffnet den Explorer mit markierter Datei.
+/// Opens Explorer with the file selected.
 fn show_in_folder(path: &str) {
     #[cfg(windows)]
     {

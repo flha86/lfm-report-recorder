@@ -1,4 +1,4 @@
-//! Windows-spezifisch: ACC-Fenster in den Vordergrund holen und Tasten (Scancodes) senden.
+//! Windows-specific: bring the ACC window to the front and send keys (scancodes).
 
 #[cfg(windows)]
 mod imp {
@@ -31,7 +31,7 @@ mod imp {
             }
             let title = String::from_utf16_lossy(&buf[..n as usize]);
             let t = title.trim();
-            // ACC heißt intern "AC2"
+            // ACC is called "AC2" internally
             if t == "AC2" || t.starts_with("AC2 ") || t.contains("Assetto Corsa Competizione") {
                 *(lparam as *mut HWND) = hwnd;
                 return 0;
@@ -46,7 +46,7 @@ mod imp {
         found
     }
 
-    /// Läuft ein ACC-Fenster?
+    /// Is an ACC window running?
     pub fn acc_window_found() -> bool {
         !find_acc().is_null()
     }
@@ -63,7 +63,7 @@ mod imp {
     }
 
     fn key_event(scan: u16, up: bool) -> INPUT {
-        // Scancodes > 0xFF markieren erweiterte Tasten (E0-Präfix, z. B. Pfeiltasten)
+        // Scancodes > 0xFF mark extended keys (E0 prefix, e.g. arrow keys)
         let ext = scan > 0xFF;
         let scan = scan & 0xFF;
         INPUT {
@@ -108,7 +108,7 @@ mod imp {
         unsafe { SendInput(1, i.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
     }
 
-    /// Maus-Ereignis mit absoluten Koordinaten (normiert auf den virtuellen Desktop)
+    /// Mouse event with absolute coordinates (normalised to the virtual desktop)
     fn mouse_abs(x: i32, y: i32, flags: u32) {
         unsafe {
             let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -144,11 +144,11 @@ mod imp {
         unsafe { SendInput(1, i.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
     }
 
-    /// Holt ACC nach vorn und stellt den Mauszeiger sicher auf die Bildmitte (`y_ratio` der
-    /// Fensterhöhe von oben). Die Bewegung läuft als echte Mausbewegung (SendInput), damit auch
-    /// ACC sie mitbekommt; SetCursorPos allein setzt nur den Windows-Zeiger. Erst wenn der Zeiger
-    /// nachweislich dort steht, geht es weiter.
-    /// Rückgabe: Zielpunkt und alte Mausposition, oder None ohne ACC-Fenster.
+    /// Brings ACC to the front and reliably puts the mouse pointer in the center of the picture (`y_ratio` of the
+    /// window height from the top). The move is sent as a real mouse movement (SendInput) so that
+    /// ACC notices it too; SetCursorPos alone only moves the Windows pointer. It only continues once
+    /// the pointer is verifiably there.
+    /// Returns the target point and the old mouse position, or None without an ACC window.
     fn move_to_free_area(y_ratio: f32) -> Option<((i32, i32), Option<(i32, i32)>)> {
         unsafe {
             let hwnd = find_acc();
@@ -170,7 +170,7 @@ mod imp {
             for _ in 0..10 {
                 mouse_abs(x, y, 0);
                 thread::sleep(Duration::from_millis(30));
-                // Kleines Wackeln als relative Bewegung, falls ACC nur relative Mausdaten auswertet
+                // Small wiggle as a relative movement, in case ACC only evaluates relative mouse data
                 mouse_move(1, 0);
                 mouse_move(-1, 0);
                 SetCursorPos(x, y);
@@ -185,10 +185,10 @@ mod imp {
         }
     }
 
-    /// Klickt ins freie Bild von ACC (Mitte, `y_ratio` der Fensterhöhe von oben), um die Replay-Leiste
-    /// auszublenden. Der Zeiger wird vorher sicher in die Mitte gebracht und bleibt danach dort:
-    /// ACC wertet den Klick erst im nächsten Bild aus und liest dabei die aktuelle Zeigerposition.
-    /// Ein sofortiges Zurücksetzen ließ den Klick deshalb an der alten Stelle landen.
+    /// Clicks into the free picture area of ACC (center, `y_ratio` of the window height from the top) to hide
+    /// the replay bar. The pointer is reliably moved to the center first and stays there afterwards:
+    /// ACC only evaluates the click in the next frame and reads the current pointer position then.
+    /// Restoring the pointer immediately made the click land at the old position.
     pub fn click_free_area(y_ratio: f32) -> bool {
         let Some(((x, y), _old)) = move_to_free_area(y_ratio) else {
             return false;
@@ -201,9 +201,9 @@ mod imp {
         true
     }
 
-    /// Dreht das Mausrad im freien Bild von ACC um `notches` Rasten (positiv = nach oben).
-    /// Der Zeiger wird dafür in die Bildmitte gebracht, damit das Rad nicht an einem anderen
-    /// Fenster (z. B. dem Tool) landet.
+    /// Turns the mouse wheel in the free picture area of ACC by `notches` notches (positive = up).
+    /// The pointer is moved to the center of the picture first so the wheel does not end up in another
+    /// window (e.g. the tool).
     pub fn wheel_in_free_area(y_ratio: f32, notches: i32) -> bool {
         if notches == 0 {
             return true;
@@ -216,7 +216,7 @@ mod imp {
         true
     }
 
-    /// Dreht das Mausrad an der aktuellen Zeigerposition um `notches` Rasten (positiv = nach oben).
+    /// Turns the mouse wheel at the current pointer position by `notches` notches (positive = up).
     pub fn wheel(notches: i32) {
         for _ in 0..notches.abs() {
             let i = [INPUT {
@@ -225,7 +225,7 @@ mod imp {
                     mi: MOUSEINPUT {
                         dx: 0,
                         dy: 0,
-                        // WHEEL_DELTA = 120 pro Raste, negativ = nach unten
+                        // WHEEL_DELTA = 120 per notch, negative = down
                         mouseData: (120 * notches.signum()) as u32,
                         dwFlags: MOUSEEVENTF_WHEEL,
                         time: 0,
@@ -238,8 +238,8 @@ mod imp {
         }
     }
 
-    /// Drückt die linke Maustaste im freien Bild von ACC und hält sie (für die F7-Kamera).
-    /// Rückgabe: alte Mausposition zum Wiederherstellen.
+    /// Presses and holds the left mouse button in the free picture area of ACC (for the F7 camera).
+    /// Returns the old mouse position for restoring.
     pub fn left_down_in_free_area(y_ratio: f32) -> Option<(i32, i32)> {
         let ((x, y), old) = move_to_free_area(y_ratio)?;
         mouse_abs(x, y, MOUSEEVENTF_LEFTDOWN);
@@ -283,18 +283,18 @@ mod imp {
 
 pub use imp::*;
 
-/// Scancode der TAB-Taste (Standings-Übersicht in ACC)
+/// Scancode of the TAB key (standings overview in ACC)
 pub const SCAN_TAB: u16 = 0x0F;
-/// F7 (freie Kamera in ACC)
+/// F7 (free camera in ACC)
 pub const SCAN_F7: u16 = 0x41;
-/// Pfeil runter (erweiterte Taste)
+/// Arrow down (extended key)
 pub const SCAN_DOWN: u16 = 0x150;
 
 pub const SCAN_CTRL: u16 = 0x1D;
 pub const SCAN_SHIFT: u16 = 0x2A;
 pub const SCAN_ALT: u16 = 0x38;
 
-/// Tastenkombination, z. B. Strg+Leertaste. `key` ist der egui-Tastenname ("Space", "P", "F1", "Left" …).
+/// Key combination, e.g. Ctrl+Space. `key` is the egui key name ("Space", "P", "F1", "Left" …).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct KeyCombo {
     pub ctrl: bool,
@@ -310,30 +310,30 @@ impl KeyCombo {
 
     pub fn label(&self) -> String {
         if self.key.is_empty() {
-            return "nicht festgelegt".into();
+            return "not set".into();
         }
         let mut parts = Vec::new();
         if self.ctrl {
-            parts.push("Strg".to_string());
+            parts.push("Ctrl".to_string());
         }
         if self.shift {
-            parts.push("Umschalt".to_string());
+            parts.push("Shift".to_string());
         }
         if self.alt {
             parts.push("Alt".to_string());
         }
         parts.push(match self.key.as_str() {
-            "Space" => "Leertaste".to_string(),
-            "Left" => "Pfeil links".to_string(),
-            "Right" => "Pfeil rechts".to_string(),
-            "Up" => "Pfeil hoch".to_string(),
-            "Down" => "Pfeil runter".to_string(),
+            "Space" => "Space".to_string(),
+            "Left" => "Arrow left".to_string(),
+            "Right" => "Arrow right".to_string(),
+            "Up" => "Arrow up".to_string(),
+            "Down" => "Arrow down".to_string(),
             k => k.to_string(),
         });
         parts.join("+")
     }
 
-    /// Drückt die Kombination einmal (Taste `hold_ms` gehalten).
+    /// Presses the combination once (key held for `hold_ms`).
     pub fn tap(&self, hold_ms: u64) -> bool {
         let Some(scan) = scancode(&self.key) else { return false };
         let mods: Vec<u16> = [(self.ctrl, SCAN_CTRL), (self.shift, SCAN_SHIFT), (self.alt, SCAN_ALT)]
@@ -354,7 +354,7 @@ impl KeyCombo {
     }
 }
 
-/// Scancode (Set 1) zu einem egui-Tastennamen. Werte > 0xFF = erweiterte Taste.
+/// Scancode (set 1) for an egui key name. Values > 0xFF = extended key.
 pub fn scancode(name: &str) -> Option<u16> {
     let letters = "QWERTYUIOP";
     let row2 = "ASDFGHJKL";
@@ -429,6 +429,6 @@ mod tests {
         assert_eq!(scancode("Space"), Some(0x39));
         assert_eq!(scancode("Left"), Some(0x14B));
         let k = KeyCombo { ctrl: true, key: "Space".into(), ..Default::default() };
-        assert_eq!(k.label(), "Strg+Leertaste");
+        assert_eq!(k.label(), "Ctrl+Space");
     }
 }

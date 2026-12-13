@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// Letzter Fehler beim Laden/Speichern von Einstellungen oder Report-Zähler (wird in der Oberfläche angezeigt)
+/// Last error while loading/saving the settings or the report counter (shown in the UI)
 static WARNING: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn warning() -> Option<String> {
@@ -17,36 +17,36 @@ fn set_warning(msg: String) {
     *WARNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
 }
 
-/// Liest eine JSON-Datei. Fehlt sie, gibt es die Standardwerte. Ist sie unlesbar oder beschädigt,
-/// wird sie als `*.defekt` gesichert (damit sie beim nächsten Speichern nicht verloren geht)
-/// und eine Warnung gesetzt.
+/// Reads a JSON file. If it is missing, the defaults are used. If it is unreadable or corrupt,
+/// it is backed up as `*.broken` (so it is not lost on the next save)
+/// and a warning is set.
 fn load_json<T: serde::de::DeserializeOwned + Default>(path: Option<PathBuf>) -> T {
     let Some(p) = path else { return T::default() };
     let text = match std::fs::read_to_string(&p) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return T::default(),
         Err(e) => {
-            set_warning(format!("{} konnte nicht gelesen werden: {e}", p.display()));
+            set_warning(format!("Could not read {}: {e}", p.display()));
             return T::default();
         }
     };
     match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(e) => {
-            let backup = p.with_extension("json.defekt");
+            let backup = p.with_extension("json.broken");
             let saved = std::fs::copy(&p, &backup).is_ok();
             set_warning(format!(
-                "{} ist beschädigt ({e}) – Standardwerte geladen.{}",
+                "{} is corrupt ({e}) – loaded the defaults.{}",
                 p.display(),
-                if saved { format!(" Die alte Datei liegt unter {}.", backup.display()) } else { String::new() }
+                if saved { format!(" The old file was saved as {}.", backup.display()) } else { String::new() }
             ));
             T::default()
         }
     }
 }
 
-/// Schreibt erst in eine temporäre Datei und ersetzt dann das Original, damit ein Abbruch
-/// mitten im Schreiben keine halbe Datei hinterlässt.
+/// Writes to a temporary file first and then replaces the original, so an interruption
+/// in the middle of writing does not leave a half-written file.
 fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
@@ -58,14 +58,14 @@ fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
 
 fn save_json<T: Serialize + ?Sized>(path: Option<PathBuf>, value: &T) {
     let Some(p) = path else {
-        set_warning("Einstellungsordner (%APPDATA%) nicht gefunden – nichts gespeichert".into());
+        set_warning("Settings folder (%APPDATA%) not found – nothing saved".into());
         return;
     };
     let result = serde_json::to_string_pretty(value)
         .map_err(|e| e.to_string())
         .and_then(|s| write_atomic(&p, s.as_bytes()).map_err(|e| e.to_string()));
     if let Err(e) = result {
-        set_warning(format!("{} konnte nicht gespeichert werden: {e}", p.display()));
+        set_warning(format!("Could not save {}: {e}", p.display()));
     }
 }
 
@@ -89,62 +89,62 @@ pub struct Config {
     pub last_race_id: String,
     pub last_split: i64,
 
-    /// Kamera für die Pflichtsichten ("Kameraset/Kamera"), laut Guideline Far Chase (3 × F1)
+    /// Camera for the mandatory views ("camera set/camera"), per the guideline Far Chase (3 × F1)
     pub cam_chase: String,
-    /// Cockpit mit sichtbarem Lenkrad
+    /// Cockpit with a visible steering wheel
     pub cam_cockpit: String,
-    /// Optionale Sicht von oben
+    /// Optional top view
     pub cam_top: String,
 
     pub pause_between_views: bool,
     pub standings_tab_s: f32,
-    /// TAB schaltet die Standings um (statt halten)
+    /// TAB toggles the standings (instead of holding)
     pub standings_toggle: bool,
-    /// Klick ins freie Bild zum Ausblenden der Replay-Leiste: Höhe als Anteil der Fensterhöhe
+    /// Click into the free picture area to hide the replay bar: height as a share of the window height
     pub free_click_y: f32,
-    /// Sicht von oben mit der freien Kamera (F7) statt cam_top
+    /// Top view with the free camera (F7) instead of cam_top
     pub top_f7: bool,
     pub f7_mouse_px: i32,
-    /// Seitliche Drehung der F7-Kamera vor dem Neigen (px, positiv = rechts)
+    /// Sideways rotation of the F7 camera before tilting (px, positive = right)
     pub f7_yaw_px: i32,
     pub f7_back_ms: u64,
-    /// Mausrad-Rasten nach oben vor dem Hochfahren (F7-Kamera schneller)
+    /// Mouse wheel notches up before moving up (faster F7 camera)
     pub f7_wheel: i32,
-    /// F7-Kamera von Hand einstellen (Hinweisfenster) statt automatisch
+    /// Adjust the F7 camera by hand (prompt window) instead of automatically
     pub f7_manual: bool,
     pub focus_acc: bool,
     pub hud_page: String,
-    /// Play/Pause im Replay (einzige Replay-Taste in ACC)
+    /// Play/Pause in the replay (the only replay key in ACC)
     pub key_play_pause: crate::keys::KeyCombo,
-    /// Fallback für gespeicherte Replays: Replay-Leiste per Pfeiltasten + Enter bedienen
+    /// Fallback for saved replays: operate the replay bar with arrow keys + Enter
     pub use_replay_bar: bool,
-    /// Pause zwischen den Tastendrücken auf der Leiste (ms)
+    /// Pause between key presses on the bar (ms)
     pub bar_gap_ms: u64,
     pub replay_mode: ReplayMode,
 
     pub record_mode: RecordMode,
-    /// Blaue Flagge: so oft „Speed >“ in der Replay-Leiste
+    /// Blue flag: how often to press "Speed >" in the replay bar
     pub blue_speed_steps: u32,
-    /// Fertige Aufnahme automatisch umbenennen
+    /// Rename the finished recording automatically
     pub rename_files: bool,
-    /// Vorlage für den Dateinamen (Platzhalter siehe naming.rs)
+    /// Template for the file name (placeholders see naming.rs)
     pub file_template: String,
-    /// Vorlage für den Unterordner pro Event (leer = kein Unterordner)
+    /// Template for the subfolder per event (empty = no subfolder)
     pub folder_template: String,
-    /// OBS-Szene, die vor der Aufnahme aktiviert wird (leer = nicht ändern)
+    /// OBS scene activated before recording (empty = don't change)
     pub obs_scene: String,
-    /// Globales Tastenkürzel F9
+    /// Global F9 hotkey
     pub hotkey_f9: bool,
-    /// Bestätigungston bei F9
+    /// Confirmation sound on F9
     pub f9_sound: bool,
-    /// Lautstärke des Bestätigungstons in Prozent
+    /// Volume of the confirmation sound in percent
     pub f9_volume: u8,
-    /// Einblendung über ACC bei F9
+    /// Overlay on top of ACC on F9
     pub f9_toast: bool,
 }
 
-/// Aufnahme-Modus. In der config.json als Text gespeichert ("single" | "multi" | "blue");
-/// unbekannte Werte werden zu `Single`, damit eine alte oder handbearbeitete Datei lesbar bleibt.
+/// Recording mode. Stored as text in config.json ("single" | "multi" | "blue");
+/// unknown values become `Single` so an old or hand-edited file stays readable.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(from = "String", into = "String")]
 pub enum RecordMode {
@@ -175,16 +175,16 @@ impl From<RecordMode> for String {
     }
 }
 
-/// Replay-Steuerung. In der config.json als Text gespeichert ("auto" | "keys" | "api").
+/// Replay control. Stored as text in config.json ("auto" | "keys" | "api").
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(from = "String", into = "String")]
 pub enum ReplayMode {
-    /// Gespeichertes Replay erkennen und dann die Tastatur nutzen, sonst direkte Befehle
+    /// Detect a saved replay and use the keyboard then, otherwise direct commands
     #[default]
     Auto,
-    /// Nur Tastatur und Replay-Leiste
+    /// Keyboard and replay bar only
     Keys,
-    /// Nur direkte Befehle über die Broadcasting-API
+    /// Direct commands via the broadcasting API only
     Api,
 }
 
@@ -264,7 +264,21 @@ fn path() -> Option<PathBuf> {
 
 impl Config {
     pub fn load() -> Config {
-        load_json(path())
+        let mut c: Config = load_json(path());
+        c.migrate_templates();
+        c
+    }
+
+    /// Up to 0.10 the default templates used German placeholder names. Unchanged default templates
+    /// are switched to the new English defaults; customised templates are kept (the German names
+    /// still work there).
+    fn migrate_templates(&mut self) {
+        if self.file_template == "Report_{rennen}_{split}_{beteiligte}_{modus}_{zeit}" {
+            self.file_template = crate::naming::DEFAULT_FILE_TEMPLATE.into();
+        }
+        if self.folder_template == "{datum}_{event}_{strecke}" {
+            self.folder_template = crate::naming::DEFAULT_FOLDER_TEMPLATE.into();
+        }
     }
 
     pub fn save(&self) {
@@ -272,7 +286,7 @@ impl Config {
     }
 }
 
-/// "Set/Kamera" aufteilen
+/// Split "set/camera"
 pub fn split_cam(s: &str) -> (String, String) {
     match s.split_once('/') {
         Some((a, b)) => (a.to_string(), b.to_string()),
@@ -284,7 +298,7 @@ fn history_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("LFM Report Recorder").join("reports.json"))
 }
 
-/// Eine fertige Aufnahme (für den Report-Zähler)
+/// A finished recording (for the report counter)
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct ReportEntry {
@@ -293,7 +307,7 @@ pub struct ReportEntry {
     pub event: String,
     pub reported: String,
     pub file: String,
-    /// Unix-Zeit (s)
+    /// Unix time (s)
     pub created: u64,
 }
 
@@ -316,13 +330,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("config.json");
 
-        // fehlt: Standardwerte, keine Warnung
+        // missing: defaults, no warning
         clear_warning();
         let c: Config = load_json(Some(p.clone()));
         assert_eq!(c.obs_port, 4455);
         assert!(warning().is_none());
 
-        // gespeichert und wieder gelesen
+        // saved and read back
         let mut c = Config::default();
         c.obs_port = 1234;
         save_json(Some(p.clone()), &c);
@@ -330,24 +344,29 @@ mod tests {
         assert_eq!(c2.obs_port, 1234);
         assert!(!dir.join("config.json.tmp").exists());
 
-        // Modi bleiben als Text gespeichert und unbekannte Werte brechen das Laden nicht
+        // modes stay stored as text and unknown values don't break loading
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.contains("\"record_mode\": \"single\"") && text.contains("\"replay_mode\": \"auto\""));
-        let c4: Config = serde_json::from_str(r#"{"record_mode": "blue", "replay_mode": "quatsch"}"#).unwrap();
+        let c4: Config = serde_json::from_str(r#"{"record_mode": "blue", "replay_mode": "nonsense"}"#).unwrap();
         assert_eq!(c4.record_mode, RecordMode::Blue);
         assert_eq!(c4.replay_mode, ReplayMode::Auto);
-        // ältere config.json ohne Namensvorlagen bekommt die Standardvorlagen
+        // an older config.json without name templates gets the default templates
         let c5: Config = serde_json::from_str(r#"{"rename_files": false, "obs_port": 4444}"#).unwrap();
         assert!(!c5.rename_files);
         assert_eq!(c5.file_template, crate::naming::DEFAULT_FILE_TEMPLATE);
         assert_eq!(c5.folder_template, crate::naming::DEFAULT_FOLDER_TEMPLATE);
+        // unchanged German default templates are migrated, customised ones are kept
+        let mut c6: Config = serde_json::from_str(r#"{"file_template": "Report_{rennen}_{split}_{beteiligte}_{modus}_{zeit}", "folder_template": "{event}"}"#).unwrap();
+        c6.migrate_templates();
+        assert_eq!(c6.file_template, crate::naming::DEFAULT_FILE_TEMPLATE);
+        assert_eq!(c6.folder_template, "{event}");
 
-        // beschädigt: Standardwerte, Sicherung, Warnung
-        std::fs::write(&p, "{ kaputt").unwrap();
+        // corrupt: defaults, backup, warning
+        std::fs::write(&p, "{ broken").unwrap();
         let c3: Config = load_json(Some(p.clone()));
         assert_eq!(c3.obs_port, 4455);
-        assert_eq!(std::fs::read_to_string(dir.join("config.json.defekt")).unwrap(), "{ kaputt");
-        assert!(warning().unwrap().contains("beschädigt"));
+        assert_eq!(std::fs::read_to_string(dir.join("config.json.broken")).unwrap(), "{ broken");
+        assert!(warning().unwrap().contains("corrupt"));
         clear_warning();
         let _ = std::fs::remove_dir_all(&dir);
     }
