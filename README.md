@@ -196,6 +196,12 @@ Select your driver, then enable **Mine**. The experimental reader supports the t
 
 Use **Details & video → Delete incident** or **Delete session** and confirm. Session deletion removes all its entries. Video files and recording history are kept.
 
+### LFM driver mapping
+
+Load the LFM entry list in Record. Incidents matches the session ID and split in the title. A single-split event only needs the ID. If identification is inconclusive, verify the event and choose **Link LFM**. The names are saved with the selected session. The incident list and filters use replay numbers.
+
+Under **Driver mapping**, equal numbers are the default. Choose a different LFM driver for one car, or set **From replay #**, choose **LFM −1** or **LFM +1** and check the preview before **Apply shift**. For example, starting at #12 with +1 maps replay #12 to LFM #13, #13 to #14 and so on. The shift replaces corrections in that range. Missing target numbers and duplicate assignments block the shift. Reset restores equal numbers. With the linked list loaded, reports use LFM numbers and names while the camera uses the original ACC car.
+
 ### Manual capture and review
 
 1. Connect to ACC. Load the entry list in Record, select your number, then open **Incidents → New session**. Use a separate session for each race. Check **My car #**.

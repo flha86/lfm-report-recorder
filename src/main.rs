@@ -5,6 +5,8 @@
 mod acc;
 mod incidents;
 mod incident_ui;
+mod driver_link;
+mod link_ui;
 mod replay_files;
 mod server;
 mod scan;
@@ -672,10 +674,16 @@ impl App {
     }
 
     fn assigned_car(&self, acc: &AccState, rn: i32) -> Option<u16> {
-        resolve_car(acc, &self.manual_map, rn).or_else(|| {
+        let original = self.manager.replay_number(self.session.as_ref(), rn);
+        let direct = if original != rn {
+            acc.car_index_for_race_number(original).or_else(|| self.manual_map.get(&rn).copied())
+        } else {
+            resolve_car(acc, &self.manual_map, rn)
+        };
+        direct.or_else(|| {
             if !acc.realtime.replay_playing { return None; }
-            let id = self.manager.mapped_car(rn)?;
-            if acc.cars.get(&id).is_some_and(|c| c.race_number > 0 && c.race_number != rn) {
+            let id = self.manager.mapped_car(original)?;
+            if acc.cars.get(&id).is_some_and(|c| c.race_number > 0 && c.race_number != original) {
                 return None;
             }
             Some(id)
@@ -734,6 +742,9 @@ impl App {
             .map(|(_, rn, _)| format!("#{rn}"))
             .collect();
         let mut problems = Vec::new();
+        if self.manager.number_conflict(self.session.as_ref()) {
+            problems.push("Duplicate LFM number. Check Driver mapping in Incidents.".into());
+        }
         if !acc.connected {
             problems.push("ACC is not connected".to_string());
         } else if acc.readonly {
@@ -926,18 +937,11 @@ fn driver_combo(
     id: &str,
     value: &mut Option<i32>,
     drivers: &[LfmDriver],
-    acc: &AccState,
-    map: &HashMap<i32, u16>,
+    labels: &HashMap<i32, String>,
     exclude: &[Option<i32>],
     width: f32,
 ) {
-    let text = value
-        .and_then(|rn| drivers.iter().find(|d| d.race_number == rn))
-        .map(|d| match map.get(&d.race_number) {
-            Some(i) if acc.car_index_for_race_number(d.race_number).is_none() => format!("{}  → ACC index {i}", d.display()),
-            _ => d.display(),
-        })
-        .unwrap_or_else(|| "– select –".into());
+    let text = value.and_then(|rn| labels.get(&rn).cloned()).unwrap_or_else(|| "– select –".into());
     egui::ComboBox::from_id_salt(id)
         .width(width)
         .truncate()
@@ -948,14 +952,7 @@ fn driver_combo(
                 if exclude.contains(&Some(d.race_number)) && *value != Some(d.race_number) {
                     continue;
                 }
-                let mut label = d.display();
-                if d.race_number > 0 {
-                    if let Some(i) = map.get(&d.race_number).filter(|_| acc.car_index_for_race_number(d.race_number).is_none()) {
-                        label.push_str(&format!("  → ACC index {i}"));
-                    } else if acc.connected && acc.car_index_for_race_number(d.race_number).is_none() {
-                        label.push_str("  (not assigned)");
-                    }
-                }
+                let label = labels.get(&d.race_number).cloned().unwrap_or_else(|| d.display());
                 ui.selectable_value(value, Some(d.race_number), label);
             }
         });
@@ -1401,6 +1398,18 @@ impl App {
         // -------------------------------------------------------- 2 Drivers
         theme::section(ui, "2", "Involved drivers", |ui| {
             let drivers = self.session.as_ref().map(|s| s.drivers.clone()).unwrap_or_default();
+            let labels: HashMap<_,_> = drivers.iter().map(|d| {
+                let n = d.race_number;
+                let original = self.manager.replay_number(self.session.as_ref(), n);
+                let mut label = d.display();
+                if original != n { label.push_str(&format!(" → Replay #{original}")); }
+                if n > 0 && acc.car_index_for_race_number(original).is_none() {
+                    if let Some(index) = self.assigned_car(acc,n) {
+                        label.push_str(&format!(" → ACC index {index}"));
+                    } else if acc.connected { label.push_str(" (not assigned)"); }
+                }
+                (n,label)
+            }).collect();
             let focus_idx = acc.realtime.focused_car_index;
             let can_focus = acc.connected && focus_idx >= 0;
             let focus_btn_text = format!("◎ Take focus · {}", focus_label(acc, focus_idx));
@@ -1417,7 +1426,7 @@ impl App {
                     let before = *slot;
                     ui.horizontal_wrapped(|ui| {
                         let w = (ui.available_width() * 0.3).clamp(170.0, 280.0);
-                        driver_combo(ui, id, slot, &drivers, acc, map, &ex, w);
+                        driver_combo(ui, id, slot, &drivers, &labels, &ex, w);
                         if ui.add_enabled(can_focus, egui::Button::new(&focus_btn_text)).on_hover_text(focus_tip).clicked() {
                             take_focus(slot, acc, session, map, extra);
                         }

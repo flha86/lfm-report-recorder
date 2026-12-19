@@ -42,6 +42,8 @@ pub struct Archive {
 #[derive(Default, Serialize, Deserialize)]
 pub struct Race {
     #[serde(default)]
+    pub entry: crate::driver_link::EntryList,
+    #[serde(default)]
     pub car_ids: BTreeMap<i32, u16>,
     #[serde(default)]
     pub replay_file: Option<String>,

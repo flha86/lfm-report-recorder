@@ -14,6 +14,7 @@ struct Pending {
 #[derive(Default)]
 pub struct Manager {
     data: Archive,
+    editor: crate::link_ui::Editor,
     jump: Option<(Arc<std::sync::atomic::AtomicBool>, Receiver<String>)>,
     log: server::ServerLog,
     paused: Option<(u16, u16, u8)>,
@@ -153,6 +154,25 @@ impl Manager {
             self.begin_scan(None, clock);
         }
     }
+    pub fn number_conflict(&self, session: Option<&LfmSession>) -> bool {
+        self.data
+            .races
+            .get(self.race)
+            .is_some_and(|r| session.is_some_and(|s| r.entry.matches(s)) && r.conflict())
+    }
+    pub fn replay_number(&self, session: Option<&LfmSession>, n: i32) -> i32 {
+        let Some(r) = self.data.races.get(self.race) else {
+            return n;
+        };
+        if !session.is_some_and(|s| r.entry.matches(s)) {
+            return n;
+        }
+        r.entry
+            .corrections
+            .iter()
+            .find_map(|(&car, &report)| (report == n).then_some(car))
+            .unwrap_or(n)
+    }
     pub fn mapped_car(&self, n: i32) -> Option<u16> {
         let key = self.loaded.as_ref()?;
         let r = self.data.races.get(self.race)?;
@@ -218,6 +238,7 @@ impl Manager {
         }
     }
     fn switch(&mut self) {
+        self.editor = Default::default();
         self.delete = None;
         self.selected.clear();
         self.filter = Filter::default();
@@ -508,15 +529,15 @@ impl App {
                         race.names.insert(c.race_number, c.drivers.join(" / "));
                     }
                     if let Some(s) = &self.session {
-                        for d in &s.drivers {
-                            race.names.insert(d.race_number, full_name(d));
-                        }
+                        race.connect_list(s, false);
                     }
+                    m.editor = Default::default();
                     m.data.races.push(race);
                     dirty = true;
                 }
             });
             if prev != m.race {
+                m.editor = Default::default();
                 m.selected.clear();
                 m.filter = Filter::default();
             }
@@ -525,6 +546,58 @@ impl App {
             ui.label("Create a session to collect live ACC events or review a replay.");
             return;
         };
+        let list = self.session.as_ref().filter(|s| s.race_id > 0);
+        if let Some(s) = list {
+            dirty |= r.connect_list(s, false);
+        }
+        dirty |= m.editor.show(ui, r, list);
+        let mismatch = list.is_some_and(|s| !r.entry.matches(s));
+        let conflict = r.conflict();
+        if !mismatch && !conflict && r.me == 0 {
+            if let Some(s) = list {
+                let steam = self.cfg.my_steam_id.trim().trim_start_matches('S');
+                if let Some(driver) = s
+                    .drivers
+                    .iter()
+                    .find(|d| !steam.is_empty() && d.steam_id == steam)
+                {
+                    if let Some(car) = r
+                        .car_numbers()
+                        .into_iter()
+                        .find(|&n| r.entry.report(n) == driver.race_number)
+                    {
+                        r.me = car;
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        if mismatch {
+            ui.colored_label(WARN,"Different or unverified entry list. Load the matching session or link the current list above before recording.");
+        }
+        if conflict {
+            ui.colored_label(
+                WARN,
+                "Duplicate LFM number. Correct the assignment before recording.",
+            );
+        }
+        let mut labels = std::collections::BTreeMap::new();
+        for car in r.car_numbers() {
+            let name = r
+                .entry
+                .name(car)
+                .or_else(|| r.names.get(&car).map(String::as_str))
+                .unwrap_or("");
+            let lfm = r.entry.report(car);
+            labels.insert(
+                car,
+                if lfm != car {
+                    format!("{name} (LFM #{lfm})")
+                } else {
+                    name.to_string()
+                },
+            );
+        }
         ui.horizontal_wrapped(|ui| {
             dirty |= ui.text_edit_singleline(&mut r.title).changed();
             if ui
@@ -536,13 +609,13 @@ impl App {
             dirty |= number(ui, "My car #", &mut r.me);
             egui::ComboBox::from_id_salt("driver-picker")
                 .selected_text(
-                    r.names
+                    labels
                         .get(&r.me)
                         .map(String::as_str)
                         .unwrap_or("Select driver"),
                 )
                 .show_ui(ui, |ui| {
-                    for (&n, name) in &r.names {
+                    for (&n, name) in &labels {
                         dirty |= ui
                             .selectable_value(
                                 &mut r.me,
@@ -645,7 +718,7 @@ impl App {
                     } else {
                         format!(
                             "#{car} {} · {}",
-                            r.names.get(&car).cloned().unwrap_or_default(),
+                            labels.get(&car).cloned().unwrap_or_default(),
                             ids.len()
                         )
                     });
@@ -698,12 +771,14 @@ impl App {
                             if me>0 && i.cars.contains(&me) {
                                 if let Some(&opponent)=i.cars.iter().find(|&&n|n>0 && n!=me){
                                     let time=i.ms.checked_add(r.offset_ms).filter(|v|*v>=0);
-                                    if ui.add_enabled(ready && time.is_some(),egui::Button::new(format!("Record vs #{opponent}"))).on_hover_text("Start OBS recording for this incident only. Replaces current markers.").clicked(){
+                                    if ui.add_enabled(ready && !conflict && !mismatch && time.is_some(),egui::Button::new(format!("Record vs #{opponent}"))).on_hover_text("Start OBS recording for this incident only. Replaces current markers.").clicked(){
                                         prepare=Some((me,opponent,me,vec![time.unwrap() as f32],true));
                                     }
                                 }
                             }
                         });
+                        let participants=i.cars.iter().filter_map(|n|labels.get(n).map(|name|format!("#{n} {name}"))).collect::<Vec<_>>();
+                        if !participants.is_empty(){ui.label(participants.join(" ↔ "));}
                         ui.collapsing("Details & video", |ui| {
                             if ui.button("Delete incident").clicked() {
                                 m.delete = Some(Some(id));
@@ -756,10 +831,21 @@ impl App {
             for reported in pair {
                 if reported==r.me {continue}
                 let other=if reported==pair[0]{pair[1]}else{pair[0]};
-                let edit=ui.add_enabled(idle,egui::Button::new(format!("Prepare report #{reported}"))).clicked();
-                let start=ui.add_enabled(ready,egui::Button::new(format!("Record {} vs #{reported}",times.len()))).on_hover_text("Replace markers and record all selected incidents, including hidden ones.").clicked();
+                let edit=ui.add_enabled(idle && !conflict && !mismatch,egui::Button::new(format!("Prepare report #{reported}"))).clicked();
+                let start=ui.add_enabled(ready && !conflict && !mismatch,egui::Button::new(format!("Record {} vs #{reported}",times.len()))).on_hover_text("Replace markers and record all selected incidents, including hidden ones.").clicked();
                 if edit||start{prepare=Some((r.me,reported,other,times.clone(),start));}
             }
+        });
+        let prepare = prepare.map(|(me, reported, other, times, start)| {
+            let num = |n| if list.is_some() { r.entry.report(n) } else { n };
+            let names = [me, reported, other].map(|n| {
+                r.entry
+                    .name(n)
+                    .map(str::to_owned)
+                    .or_else(|| r.names.get(&n).cloned())
+                    .unwrap_or_default()
+            });
+            (num(me), num(reported), num(other), times, start, names)
         });
         if register {
             m.register(ui.ctx());
@@ -767,16 +853,15 @@ impl App {
         if dirty {
             config::save_incidents(&m.data);
         }
-        if let Some((me, reported, other, times, start)) = prepare {
+        if let Some((me, reported, other, times, start, names)) = prepare {
             self.me = Some(me);
             self.reported = Some(reported);
             self.third_party = me != other;
             self.involved_other = self.third_party.then_some(other);
-            self.names = [self.me, self.reported, self.involved_other].map(|n| {
-                n.and_then(|v| self.driver(v))
-                    .map(full_name)
-                    .unwrap_or_default()
-            });
+            self.names = names;
+            if !self.third_party {
+                self.names[2].clear();
+            }
             for (_, role) in &mut self.extra {
                 *role = Role::None;
             }
@@ -841,4 +926,24 @@ fn deletion_clears_stale_selection() {
     assert!(m.data.races.is_empty());
     let old: Archive = serde_json::from_str(r#"{"races":[]}"#).unwrap();
     assert!(!old.automatic);
+}
+
+#[test]
+fn report_number_keeps_original_camera() {
+    let mut m = Manager::default();
+    let mut r = Race::default();
+    r.entry.key = Some((123456, 1));
+    r.entry.set(90, 27);
+    r.car_ids.insert(90, 1001);
+    r.replay_file = Some("test".into());
+    m.loaded = r.replay_file.clone();
+    m.add(r);
+    let mut s = LfmSession {
+        race_id: 123456,
+        split: 1,
+        ..Default::default()
+    };
+    assert_eq!(m.mapped_car(m.replay_number(Some(&s), 27)), Some(1001));
+    s.split = 2;
+    assert_eq!(m.replay_number(Some(&s), 27), 27);
 }
