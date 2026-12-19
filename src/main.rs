@@ -5,6 +5,7 @@
 mod acc;
 mod incidents;
 mod incident_ui;
+mod replay_files;
 mod server;
 mod scan;
 mod config;
@@ -670,10 +671,21 @@ impl App {
         self.obs_status = "Testing OBS …".into();
     }
 
+    fn assigned_car(&self, acc: &AccState, rn: i32) -> Option<u16> {
+        resolve_car(acc, &self.manual_map, rn).or_else(|| {
+            if !acc.realtime.replay_playing { return None; }
+            let id = self.manager.mapped_car(rn)?;
+            if acc.cars.get(&id).is_some_and(|c| c.race_number > 0 && c.race_number != rn) {
+                return None;
+            }
+            Some(id)
+        })
+    }
+
     fn build_plan(&self, acc_state: &AccState, dry_run: bool) -> Plan {
         let mut views = Vec::new();
         for (label, rn, cam) in self.planned_views() {
-            let Some(idx) = resolve_car(acc_state, &self.manual_map, rn) else { continue };
+            let Some(idx) = self.assigned_car(acc_state, rn) else { continue };
             let (set, c) = split_cam(&cam);
             let is_own = self.me == Some(rn);
             let f7 = cam == "F7";
@@ -718,7 +730,7 @@ impl App {
         let blue = self.cfg.record_mode == RecordMode::Blue;
         let missing: Vec<String> = views
             .iter()
-            .filter(|(_, rn, _)| resolve_car(acc, &self.manual_map, *rn).is_none())
+            .filter(|(_, rn, _)| self.assigned_car(acc, *rn).is_none())
             .map(|(_, rn, _)| format!("#{rn}"))
             .collect();
         let mut problems = Vec::new();
@@ -1660,7 +1672,7 @@ impl App {
                     plan_row(ui, "0", "Standings (TAB)", "Overview", self.cfg.standings_tab_s, true);
                 }
                 for (i, (label, rn, cam)) in views.iter().enumerate() {
-                    let ok = !acc.connected || resolve_car(acc, &self.manual_map, *rn).is_some();
+                    let ok = !acc.connected || self.assigned_car(acc, *rn).is_some();
                     let cam_short = cam.rsplit('/').next().unwrap_or(cam);
                     let short = label.rsplit_once(" – ").map(|(a, _)| a).unwrap_or(label);
                     plan_row(ui, &(i + 1).to_string(), short, cam_short, clip, ok);

@@ -1,4 +1,16 @@
+use crate::replay_files::{self, Clock};
 use crate::{incidents::*, *};
+use std::path::PathBuf;
+struct ScanResult {
+    path: PathBuf,
+    key: String,
+    race: Option<Race>,
+}
+struct Pending {
+    rx: Receiver<Result<ScanResult, String>>,
+    clock: Option<Clock>,
+}
+
 #[derive(Default)]
 pub struct Manager {
     data: Archive,
@@ -7,7 +19,11 @@ pub struct Manager {
     paused: Option<(u16, u16, u8)>,
     delete: Option<Option<usize>>,
     path: String,
-    scan: Option<Receiver<Result<Race, String>>>,
+    scan: Option<Pending>,
+    observed: Option<(Clock, Instant)>,
+    attempted: bool,
+    loaded: Option<String>,
+    detection: String,
 
     race: usize,
     filter: Filter,
@@ -17,6 +33,135 @@ pub struct Manager {
     selected: Vec<usize>,
 }
 impl Manager {
+    fn begin_scan(&mut self, manual: Option<PathBuf>, clock: Option<Clock>) {
+        let mut roots: Vec<_> = replay_files::standard().into_iter().collect();
+        if !self.data.replay_folder.is_empty() {
+            roots.push(PathBuf::from(&self.data.replay_folder));
+        }
+        let known: Vec<_> = self
+            .data
+            .races
+            .iter()
+            .filter_map(|r| r.replay_file.clone())
+            .collect();
+        let (tx, rx) = channel();
+        self.scan = Some(Pending {
+            rx,
+            clock: clock.clone(),
+        });
+        self.attempted = true;
+        self.detection = "Looking for replay…".into();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let path = match manual {
+                    Some(path) => path,
+                    None => {
+                        replay_files::locate(clock.as_ref().ok_or("Replay unavailable")?, roots)?
+                    }
+                };
+                let key = replay_files::identity(&path).ok_or("Cannot read replay file")?;
+                let race = if known.contains(&key) {
+                    None
+                } else {
+                    let mut race = scan::read(path.to_str().ok_or("Invalid replay path")?)?;
+                    if replay_files::identity(&path).as_ref() != Some(&key) {
+                        return Err("File changed during scan. Retry.".into());
+                    }
+                    race.replay_file = Some(key.clone());
+                    Some(race)
+                };
+                Ok(ScanResult { path, key, race })
+            })();
+            let _ = tx.send(result);
+        });
+    }
+    fn replay_poll(&mut self, clock: Option<Clock>) {
+        let changed = match (&self.observed, &clock) {
+            (Some((a, _)), Some(b)) => !a.same(b),
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            self.observed = clock.clone().map(|c| (c, Instant::now()));
+            self.attempted = false;
+            self.loaded = None;
+            self.detection.clear();
+        }
+        if let Some(task) = &self.scan {
+            let valid = task.clock.as_ref().is_none_or(|a| {
+                !self.data.disable_replay_detection && clock.as_ref().is_some_and(|b| a.same(b))
+            });
+            let result = match task.rx.try_recv() {
+                Ok(r) => r,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => Err("Replay scan interrupted".into()),
+            };
+            let automatic = task.clock.is_some();
+            self.scan = None;
+            if !valid {
+                return;
+            }
+            match result {
+                Err(e) => self.detection = e,
+                Ok(result) => {
+                    self.path = result.path.display().to_string();
+                    if !automatic {
+                        self.data.replay_folder = result
+                            .path
+                            .parent()
+                            .unwrap_or(std::path::Path::new(""))
+                            .display()
+                            .to_string();
+                    }
+                    if let Some(i) = self
+                        .data
+                        .races
+                        .iter()
+                        .position(|r| r.replay_file.as_ref() == Some(&result.key))
+                    {
+                        self.race = i;
+                        self.switch();
+                    } else if let Some(r) = result.race {
+                        self.add(r)
+                    } else {
+                        self.detection = "Session deleted. Retry.".into();
+                        return;
+                    }
+                    self.loaded = Some(result.key);
+                    self.detection = format!(
+                        "{} · {} possible contacts",
+                        result
+                            .path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
+                        self.data.races[self.race].items.len()
+                    );
+                    self.notice.clear();
+                    config::save_incidents(&self.data);
+                }
+            }
+            return;
+        }
+        if !self.data.disable_replay_detection
+            && !self.attempted
+            && self
+                .observed
+                .as_ref()
+                .is_some_and(|(_, since)| since.elapsed() >= Duration::from_secs(1))
+        {
+            self.begin_scan(None, clock);
+        }
+    }
+    pub fn mapped_car(&self, n: i32) -> Option<u16> {
+        let key = self.loaded.as_ref()?;
+        let r = self.data.races.get(self.race)?;
+        if r.replay_file.as_ref() != Some(key) {
+            return None;
+        }
+        r.car_ids.get(&n).copied()
+    }
+
     pub fn cancel_jump(&self) {
         if let Some((c, _)) = &self.jump {
             c.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -116,6 +261,7 @@ impl App {
         let m = &mut self.manager;
         let pressed = m.f8.as_ref().is_some_and(|rx| rx.try_iter().count() > 0);
         let Some(client) = &self.acc else {
+            m.replay_poll(None);
             m.active = None;
             return;
         };
@@ -128,6 +274,23 @@ impl App {
                 state.realtime.current_time_ms(),
             )
         };
+        if m.jump.is_none()
+            && !self
+                .job
+                .as_ref()
+                .is_some_and(|j| j.progress.lock_ok().running)
+            && m.delete.is_none()
+        {
+            let clock = {
+                let st = client.state.lock_ok();
+                if fresh(&st) {
+                    Clock::from_acc(&st)
+                } else {
+                    None
+                }
+            };
+            m.replay_poll(clock);
+        }
         let mut dirty = false;
         if let Some(old) = m.active {
             let r = &mut m.data.races[m.race];
@@ -212,36 +375,59 @@ impl App {
         ui.label(
             "Stop live capture pauses this session. Disable auto capture to prevent future starts.",
         );
+        let mut enabled = !m.data.disable_replay_detection;
+        if ui
+            .checkbox(
+                &mut enabled,
+                "Detect and scan the current ACC replay automatically",
+            )
+            .changed()
+        {
+            m.data.disable_replay_detection = !enabled;
+            m.attempted = false;
+            config::save_incidents(&m.data);
+        }
+        if enabled && acc.realtime.replay_playing && m.observed.is_none() {
+            ui.label("Replay detected. Waiting for track and replay duration from ACC.");
+        }
+        if !m.detection.is_empty() {
+            ui.label(&m.detection);
+        }
         if m.scan.is_some() {
-            ui.label("Scanning replay…");
-            if let Some(result) = m.scan.as_ref().and_then(|rx| rx.try_recv().ok()) {
-                m.scan = None;
-                match result {
-                    Ok(r) => {
-                        m.notice = format!(
-                            "{} possible contacts. Set My car # and verify in replay.",
-                            r.items.len()
-                        );
-                        m.add(r);
-                        config::save_incidents(&m.data);
-                    }
-                    Err(e) => m.notice = e,
-                }
-            }
+            ui.spinner();
+            ui.label("Checking replay…");
         } else if m.active.is_none() {
             ui.horizontal_wrapped(|ui| {
+                let mut start = false;
+                if ui.button("Browse…").clicked() {
+                    let dir = if m.data.replay_folder.is_empty() {
+                        replay_files::standard().unwrap_or_default()
+                    } else {
+                        PathBuf::from(&m.data.replay_folder)
+                    };
+                    match replay_files::browse(&dir) {
+                        Ok(Some(path)) => {
+                            m.path = path;
+                            start = true;
+                        }
+                        Ok(None) => {}
+                        Err(e) => m.notice = e,
+                    }
+                }
                 ui.add(
                     egui::TextEdit::singleline(&mut m.path)
-                        .hint_text("Path to ACC .rpy file")
-                        .desired_width(340.),
+                        .hint_text("Replay file (optional)")
+                        .desired_width(300.),
                 );
-                if ui.button("Scan replay").clicked() {
-                    let path = m.path.trim().trim_matches('"').to_owned();
-                    let (tx, rx) = channel();
-                    m.scan = Some(rx);
-                    std::thread::spawn(move || {
-                        let _ = tx.send(scan::read(&path));
-                    });
+                if start
+                    || ui
+                        .add_enabled(!m.path.is_empty(), egui::Button::new("Scan replay"))
+                        .clicked()
+                {
+                    m.begin_scan(Some(PathBuf::from(m.path.trim().trim_matches('"'))), None);
+                }
+                if enabled && m.observed.is_some() && ui.button("Detect again").clicked() {
+                    m.attempted = false;
                 }
             });
         }
@@ -358,7 +544,17 @@ impl App {
                 .show_ui(ui, |ui| {
                     for (&n, name) in &r.names {
                         dirty |= ui
-                            .selectable_value(&mut r.me, n, format!("#{n} {name}"))
+                            .selectable_value(
+                                &mut r.me,
+                                n,
+                                format!(
+                                    "#{n} {name}{}",
+                                    r.car_ids
+                                        .get(&n)
+                                        .map(|id| format!(" · ACC ID {id}"))
+                                        .unwrap_or_default()
+                                ),
+                            )
                             .changed();
                     }
                 });

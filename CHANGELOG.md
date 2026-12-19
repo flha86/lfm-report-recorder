@@ -2,7 +2,11 @@
 
 Version scheme x.y.z: major extensions or design changes increase x, small feature changes y, bug fixes z.
 
-## 0.12.0 – Unreleased
+## 0.13.0 – Unreleased
+- Detect a saved ACC replay by track and duration, scan it automatically and reuse saved reviews.
+- Browse for replays with the Windows file picker. Keep race numbers and ACC IDs together for recording.
+
+## 0.12.0
 - Start recordings from Incidents. Preview jumps now support saved replay controls, position checks and cancellation.
 - Optional automatic incident capture for qualifying and races, editable server-based titles and driver selection.
 - Delete individual incidents or entire sessions with confirmation.

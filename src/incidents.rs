@@ -31,12 +31,20 @@ pub const STATES: [Status; 5] = [
 #[derive(Default, Serialize, Deserialize)]
 pub struct Archive {
     #[serde(default)]
+    pub disable_replay_detection: bool,
+    #[serde(default)]
+    pub replay_folder: String,
+    #[serde(default)]
     pub automatic: bool,
     pub races: Vec<Race>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Race {
+    #[serde(default)]
+    pub car_ids: BTreeMap<i32, u16>,
+    #[serde(default)]
+    pub replay_file: Option<String>,
     pub title: String,
     pub me: i32,
     pub offset_ms: i32,
