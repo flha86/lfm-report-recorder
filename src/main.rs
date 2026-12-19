@@ -3,13 +3,11 @@
 #![allow(dead_code)]
 
 mod acc;
-mod incidents;
+use acc_report_core::{incidents, scan};
 mod incident_ui;
-mod driver_link;
 mod link_ui;
 mod replay_files;
 mod server;
-mod scan;
 mod config;
 mod hotkey;
 mod keys;
@@ -960,10 +958,7 @@ fn driver_combo(
         });
 }
 
-/// "First Last" of a driver
-fn full_name(d: &LfmDriver) -> String {
-    format!("{} {}", d.first_name.trim(), d.last_name.trim()).trim().to_string()
-}
+use acc_report_core::lfm::full_name;
 
 /// Name field next to "Take focus": type freely; with an LFM entry list also pick from the list
 /// (picking also sets the car)
