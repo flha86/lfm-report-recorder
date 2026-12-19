@@ -2,6 +2,10 @@
 
 Version scheme x.y.z: major extensions or design changes increase x, small feature changes y, bug fixes z.
 
+## 0.15.1 – Unreleased
+- Bring ACC forward for incident focus requests, including the currently selected car.
+- Seek normal saved replay clips with the verified preview controls. Monitor playback and recover once from a pause during a normal clip. Stop incomplete recordings if playback cannot continue.
+
 ## 0.15.0 – Unreleased
 - Open Record from an incident row to review drivers and a fixed time marker before starting OBS.
 - Focus car A before either incident jump. Switch between A and B without seeking using the focus buttons in each row.
