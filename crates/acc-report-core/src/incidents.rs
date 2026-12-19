@@ -41,6 +41,8 @@ pub struct Archive {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Race {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pit_scan_done: bool,
     #[serde(default)]
     pub entry: crate::driver_link::EntryList,
     #[serde(default)]
@@ -56,6 +58,10 @@ pub struct Race {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Incident {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pit_lane: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suspected_ghost: bool,
     #[serde(default)]
     pub replay: bool,
     pub ms: i32,
@@ -69,6 +75,20 @@ pub struct Incident {
 }
 
 impl Race {
+    // Upgrade cached scans without resurrecting deleted rows or replacing edits.
+    pub fn refresh_pit_flags(&mut self, fresh: &Race) {
+        for old in self.items.iter_mut().filter(|i| i.replay) {
+            if let Some(new) = fresh
+                .items
+                .iter()
+                .find(|i| i.ms == old.ms && i.cars == old.cars)
+            {
+                old.pit_lane = new.pit_lane;
+                old.suspected_ghost = new.suspected_ghost;
+            }
+        }
+        self.pit_scan_done = fresh.pit_scan_done;
+    }
     pub fn ingest(&mut self, s: Signal) {
         let id = Some((s.ms, s.car));
         if self.items.iter().any(|i| i.source == id) {
@@ -92,7 +112,8 @@ impl Race {
     pub fn groups(&self, f: &Filter) -> BTreeMap<i32, Vec<usize>> {
         let mut groups = BTreeMap::<i32, Vec<usize>>::new();
         for (index, i) in self.items.iter().enumerate() {
-            if f.mine && (self.me == 0 || !i.cars.contains(&self.me))
+            if f.hides_pit(i)
+                || f.mine && (self.me == 0 || !i.cars.contains(&self.me))
                 || f.driver > 0 && !i.cars.contains(&f.driver)
                 || f.manual && (i.replay || i.source.is_some())
                 || f.lap > 0 && f.lap != i.lap
@@ -120,6 +141,8 @@ impl Race {
 }
 #[derive(Default)]
 pub struct Filter {
+    pub show_pits: bool,
+    pub include_ghosts: bool,
     pub mine: bool,
     pub manual: bool,
     pub group: bool,
@@ -203,4 +226,46 @@ fn report_requires_one_known_pair_and_valid_times() {
     assert!(r.plan(&[0, 1]).is_none());
     r.offset_ms = -101;
     assert!(r.plan(&[0]).is_none());
+}
+
+impl Filter {
+    pub fn hides_pit(&self, i: &Incident) -> bool {
+        i.replay && i.pit_lane && !self.show_pits && !(self.include_ghosts && i.suspected_ghost)
+    }
+}
+
+#[test]
+fn pit_filters_preserve_edits_and_indices() {
+    let mut r = Race::default();
+    r.mark(10);
+    r.items.push(Incident {
+        ms: 20,
+        replay: true,
+        note: "keep".into(),
+        ..Default::default()
+    });
+    let fresh = Race {
+        pit_scan_done: true,
+        items: vec![
+            Incident {
+                ms: 20,
+                replay: true,
+                pit_lane: true,
+                suspected_ghost: true,
+                ..Default::default()
+            },
+            Incident::default(),
+        ],
+        ..Default::default()
+    };
+    r.refresh_pit_flags(&fresh);
+    assert_eq!(r.items.len(), 2);
+    assert_eq!(r.items[1].note, "keep");
+    let mut f = Filter::default();
+    assert_eq!(r.groups(&f)[&0], vec![0]);
+    f.include_ghosts = true;
+    assert_eq!(r.groups(&f)[&0], vec![0, 1]);
+    f.include_ghosts = false;
+    f.show_pits = true;
+    assert_eq!(r.groups(&f)[&0], vec![0, 1]);
 }

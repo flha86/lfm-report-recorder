@@ -218,3 +218,9 @@ Both jumps try to focus car A before seeking. **Focus A** and **Focus B** switch
 6. Under **Details & video**, link a finished recording from history to set Recorded. Update Submitted manually after filing. Notes, video paths, status and incidents are local in incidents.json next to config.json.
 
 For the Overlay Suite, reuse src/incidents.rs (serde only). The host supplies session boundaries, live signals and persistence. The egui adapter, global hotkey, ACC connection and OBS job remain in the standalone app.
+
+### Pit lane contacts
+
+The Incident Manager hides likely pit lane overlaps by default. Clear **Exclude pit lane contacts** to review them all, or use **Include suspected ghost contacts** to bring back just the deep overlaps. **Show only my incidents** uses My car. Hiding a pit contact clears its recording selection but keeps the row in the archive.
+
+The scanner estimates garage locations from parked cars at the start of ACC Q/P/O replays or from apparent returns to the garage in races. Both cars must be moving slowly near a pair of parked cars. This is a geometric estimate without a confirmed ACC ghost flag. It can miss pit entry and exit, small grids and replays without enough garage positions. Review the unfiltered list if a contact is missing. Live alerts and manual markers are unaffected. Reopening an older replay updates matching rows without restoring deleted incidents.
