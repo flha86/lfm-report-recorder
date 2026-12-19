@@ -76,6 +76,9 @@ fn server_changes_and_partial_lines() {
 
 pub fn lfm(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
+    if lower.contains("lfmpr") {
+        return None;
+    }
     if !["lowfuelmotorsport", "lfm", "low fuel motorsport"]
         .iter()
         .any(|k| lower.contains(k))
@@ -129,6 +132,7 @@ pub fn title(server: Option<&str>, track: &str, k: u8) -> String {
 }
 #[test]
 fn labels() {
+    assert!(lfm("Practice 123456 #LFMPREU").is_none());
     assert_eq!(
         lfm("lowfuelmotorsport.com | S24W10 | #353459 | Split 2").as_deref(),
         Some("LFM 353459 · Split 2")

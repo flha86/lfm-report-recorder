@@ -1,4 +1,4 @@
-//! Experimental ACC v25 reader. All offsets are checked and inferred from one fixture.
+//! Experimental ACC v25 reader. All offsets are checked and inferred from offline and online fixtures.
 use crate::{
     incidents::{Incident, Race},
     server,
@@ -57,20 +57,25 @@ fn parse(d: &[u8]) -> Option<Race> {
         return None;
     }
     let head = d.get(..d.len().min(1024 * 1024))?;
-    let count = number(head, 156)?;
+    // ACC v25 stores a length-prefixed server name before the tables.
+    let server_name = string(head, &mut 50)?;
+    let base = 152 + server_name.len();
+    let count = u16::from_le_bytes(head.get(base + 4..base + 6)?.try_into().ok()?) as usize;
+    let first_id = u16::from_le_bytes(head.get(base + 6..base + 8)?.try_into().ok()?);
+    let id_bytes = |i: usize| first_id.checked_add(i as u16).map(u16::to_le_bytes);
     if !(2..=80).contains(&count) {
         return None;
     }
-    let marker = head.get(152..160)?;
+    let marker = head.get(base..base + 8)?;
     if marker[..4] != 123u32.to_le_bytes() {
         return None;
     }
     let mut r = Race::default();
     let mut numbers = Vec::new();
-    let mut pos = 160;
+    let mut pos = base + 8;
     for i in 0..count {
         if i > 0 {
-            let id = (i as u16).to_le_bytes();
+            let id = id_bytes(i)?;
             pos = (pos..(pos + 4096).min(head.len())).find(|&j| {
                 head.get(j..j + 2) == Some(&id)
                     && number(head, j + 2).is_some_and(|n| (1..512).contains(&n))
@@ -89,7 +94,8 @@ fn parse(d: &[u8]) -> Option<Race> {
     pos = find(head, pos, marker)? + 8;
     for (i, &n) in numbers.iter().enumerate() {
         if i > 0 {
-            pos = find(head, pos, &[i as u8, 0, 1, 0])? + 4;
+            let [lo, hi] = id_bytes(i)?;
+            pos = find(head, pos, &[lo, hi, 1, 0])? + 4;
         } else {
             pos += 2
         }
@@ -102,9 +108,20 @@ fn parse(d: &[u8]) -> Option<Race> {
     let mut tracks: Vec<Vec<Frame>> = Vec::new();
     for (i, &n) in numbers.iter().enumerate() {
         pos = if i == 0 {
-            find(d, find(d, pos, marker)? + 8, marker)? + 29
+            // Offline files can contain another table with the same prefix.
+            let mut start = find(d, pos, marker)?;
+            while !number(d, start + 25).is_some_and(|n| (2..=500000).contains(&n))
+                || !d
+                    .get(start + 9..start + 25)?
+                    .chunks_exact(4)
+                    .all(|v| (0.1..0.8).contains(&f32::from_le_bytes(v.try_into().unwrap())))
+            {
+                start = find(d, start + 8, marker)?;
+            }
+            start + 29
         } else {
-            find(d, pos, &[123, 0, 0, 0, i as u8, 0, 0])? + 27
+            let [lo, hi] = id_bytes(i)?;
+            find(d, pos, &[123, 0, 0, 0, lo, hi, 0])? + 27
         };
         let len = number(d, pos - 4)?;
         if !(2..=500000).contains(&len) {
@@ -119,6 +136,9 @@ fn parse(d: &[u8]) -> Option<Race> {
             let (x, y, z) = (float(0), float(4), float(8));
             let (dx, dz) = (float(20) - float(44), float(28) - float(52));
             let l = (dx * dx + dz * dz).sqrt();
+            if l == 0. {
+                continue;
+            }
             if !(1.5..4.).contains(&l)
                 || ![x, y, z].iter().all(|v| v.abs() < 100000.)
                 || !(0.0..86400.).contains(&t)
@@ -133,6 +153,9 @@ fn parse(d: &[u8]) -> Option<Race> {
                 y,
                 t,
             });
+        }
+        if track.len() < 2 {
+            return None;
         }
         pos += 104 * len;
         for (j, other) in tracks.iter().enumerate() {
@@ -182,12 +205,7 @@ fn parse(d: &[u8]) -> Option<Race> {
         tracks.push(track);
     }
     r.items.sort_by_key(|i| i.ms);
-    // Prefer a complete printed server label over isolated numbers in binary data.
-    r.title = head
-        .split(|c| !c.is_ascii_graphic() && *c != b' ')
-        .filter(|s| s.len() < 1024)
-        .find_map(|s| server::lfm(std::str::from_utf8(s).ok()?))
-        .unwrap_or_default();
+    r.title = server::lfm(server_name).unwrap_or_else(|| server_name.trim().to_owned());
     Some(r)
 }
 pub fn read(path: &str) -> Result<Race, String> {
@@ -235,4 +253,13 @@ fn offline_replay() {
                 .any(|i| i.cars.contains(&969) && i.cars.contains(&n) && (i.ms - t).abs() < 500)
         );
     }
+}
+
+#[test]
+#[ignore = "Set ACC_PRACTICE_FIXTURE to the private Misano practice replay"]
+fn online_practice() {
+    let r = read(&std::env::var("ACC_PRACTICE_FIXTURE").unwrap()).unwrap();
+    assert_eq!(r.names.len(), 7);
+    assert!(r.title.contains("#LFMPREU"));
+    assert!(r.items.is_empty());
 }

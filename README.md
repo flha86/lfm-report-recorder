@@ -188,7 +188,7 @@ The editable title uses the server name from the local AC2.log when available, t
 
 ### Scan a saved replay
 
-While capture is stopped, paste the extracted .rpy path into Incidents and click **Scan replay**. Select your driver, then enable **Mine**. The experimental reader supports the tested ACC v25 layout up to 512 MiB. It checks all pairs using approximate vehicle rectangles. Replay? entries are candidates and may include near misses or miss real contacts. It looks for a printable LFM label in the first MiB or filename and keeps the filename for identification. Only one offline replay has been validated. Verify the replay and timing before recording.
+While capture is stopped, paste the extracted .rpy path into Incidents and click **Scan replay**. Select your driver, then enable **Mine**. The experimental reader supports the tested ACC v25 layout up to 512 MiB. It checks all pairs using approximate vehicle rectangles. Replay? entries are candidates and may include near misses or miss real contacts. The reader uses the embedded server name and keeps the filename. LFMPR practice labels are preserved without inferring a session ID. Tested with one offline race and one online practice. Other layouts, including nonconsecutive car IDs, may be unsupported. Verify the replay and timing before recording.
 
 Use **Details & video → Delete incident** or **Delete session** and confirm. Session deletion removes all its entries. Video files and recording history are kept.
 
