@@ -1,4 +1,5 @@
 //! Sequence control: play the replay in ACC, switch views and control OBS.
+pub mod jump;
 
 use crate::acc::AccClient;
 use crate::keys;
@@ -1359,6 +1360,26 @@ mod sim {
             }
         });
         port
+    }
+
+    #[test]
+    fn incident_preview_seeks_ten_seconds_early() {
+        let acc = AccClient::connect(&AccConfig {
+            host: "127.0.0.1".into(),
+            port: fake_acc(),
+            connection_password: "asd".into(),
+            command_password: String::new(),
+        }).unwrap();
+        let start = Instant::now();
+        while !acc.snapshot().realtime.replay_playing {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(20));
+        }
+        let mut cfg = crate::config::Config::default();
+        cfg.replay_mode = crate::config::ReplayMode::Api;
+        jump::preview(&acc, 374000, &cfg, &AtomicBool::new(false)).unwrap();
+        assert!((acc.snapshot().realtime.current_time_ms() - 364000.).abs() < 1500.);
+        acc.disconnect();
     }
 
     #[test]

@@ -710,13 +710,42 @@ impl App {
             key_play_pause: self.cfg.key_play_pause.clone(),
             use_bar: self.cfg.use_replay_bar,
             bar_gap_ms: self.cfg.bar_gap_ms,
-            keyboard_only: match self.cfg.replay_mode {
-                ReplayMode::Keys => true,
-                ReplayMode::Api => false,
-                // Saved replay: ACC reports no cars → direct commands have no effect
-                ReplayMode::Auto => acc_state.realtime.replay_playing && acc_state.known_cars() == 0,
-            },
+            keyboard_only: recorder::jump::keyboard(self.cfg.replay_mode, acc_state),
         }
+    }
+
+    fn recording_problems(&self, acc: &AccState, views: &[(String, i32, String)], segs: &[Segment]) -> Vec<String> {
+        let blue = self.cfg.record_mode == RecordMode::Blue;
+        let missing: Vec<String> = views
+            .iter()
+            .filter(|(_, rn, _)| resolve_car(acc, &self.manual_map, *rn).is_none())
+            .map(|(_, rn, _)| format!("#{rn}"))
+            .collect();
+        let mut problems = Vec::new();
+        if !acc.connected {
+            problems.push("ACC is not connected".to_string());
+        } else if acc.readonly {
+            problems.push("ACC connection is read-only (check commandPassword)".into());
+        } else if replay_time_unknown(acc) {
+            problems.push("ACC does not report a replay time yet – play the replay in ACC for a few seconds, then scrub to the incident".into());
+        }
+        if self.me.is_none() {
+            problems.push("Your own car is missing".into());
+        }
+        if self.reported.is_none() {
+            problems.push("Reported driver is missing".into());
+        }
+        if self.third_party && self.involved_other.is_none() {
+            problems.push("As a third party, select both directly involved drivers".into());
+        }
+        if segs.is_empty() {
+            problems.push(if blue { "Set lap start and end (end after the start)".to_string() } else { "Mark at least one incident".to_string() });
+        }
+        if acc.connected && !missing.is_empty() {
+            problems.push(format!("Not assigned in the ACC replay: {} – assign with \"Take focus\"", missing.join(", ")));
+        }
+
+        problems
     }
 
     fn start_job(&mut self, acc_state: &AccState, dry_run: bool) {
@@ -1022,6 +1051,10 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
         ctx.request_repaint_after(Duration::from_millis(100));
+        if self.manager.jump_panel(ctx, self.f9_pending > 0) {
+            self.f9_pending = 0;
+            return;
+        }
         if self.capturing_key {
             let pressed = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
@@ -1143,6 +1176,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.manager.cancel_jump();
         // If a prompt window is open: treat it as cancel
         if let Some(j) = &self.job {
             j.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1616,34 +1650,7 @@ impl App {
         let blue = self.cfg.record_mode == RecordMode::Blue;
         let clip = segs.iter().map(|s| (s.end_ms - s.start_ms) / 1000.0).sum::<f32>() / self.speed_factor();
         let total = clip * views.len() as f32 + if views.is_empty() { 0.0 } else { self.cfg.standings_tab_s };
-        let missing: Vec<String> = views
-            .iter()
-            .filter(|(_, rn, _)| resolve_car(acc, &self.manual_map, *rn).is_none())
-            .map(|(_, rn, _)| format!("#{rn}"))
-            .collect();
-        let mut problems = Vec::new();
-        if !acc.connected {
-            problems.push("ACC is not connected".to_string());
-        } else if acc.readonly {
-            problems.push("ACC connection is read-only (check commandPassword)".into());
-        } else if replay_time_unknown(acc) {
-            problems.push("ACC does not report a replay time yet – play the replay in ACC for a few seconds, then scrub to the incident".into());
-        }
-        if self.me.is_none() {
-            problems.push("Your own car is missing".into());
-        }
-        if self.reported.is_none() {
-            problems.push("Reported driver is missing".into());
-        }
-        if self.third_party && self.involved_other.is_none() {
-            problems.push("As a third party, select both directly involved drivers".into());
-        }
-        if segs.is_empty() {
-            problems.push(if blue { "Set lap start and end (end after the start)".to_string() } else { "Mark at least one incident".to_string() });
-        }
-        if acc.connected && !missing.is_empty() {
-            problems.push(format!("Not assigned in the ACC replay: {} – assign with \"Take focus\"", missing.join(", ")));
-        }
+        let problems = self.recording_problems(acc, &views, &segs);
 
         theme::section(ui, "4", "Recording", |ui| {
             if views.is_empty() {

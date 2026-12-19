@@ -51,6 +51,11 @@ mod imp {
         !find_acc().is_null()
     }
 
+    pub fn acc_foreground() -> bool {
+        let hwnd = find_acc();
+        !hwnd.is_null() && unsafe { GetForegroundWindow() == hwnd }
+    }
+
     pub fn focus_acc() -> bool {
         unsafe {
             let found = find_acc();
@@ -282,6 +287,9 @@ mod imp {
 }
 
 pub use imp::*;
+
+#[cfg(not(windows))]
+pub fn acc_foreground() -> bool { false }
 
 /// Scancode of the TAB key (standings overview in ACC)
 pub const SCAN_TAB: u16 = 0x0F;

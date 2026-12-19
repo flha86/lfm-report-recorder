@@ -2,6 +2,7 @@ use crate::{incidents::*, *};
 #[derive(Default)]
 pub struct Manager {
     data: Archive,
+    jump: Option<(Arc<std::sync::atomic::AtomicBool>, Receiver<String>)>,
     log: server::ServerLog,
     paused: Option<(u16, u16, u8)>,
     delete: Option<Option<usize>>,
@@ -16,6 +17,40 @@ pub struct Manager {
     selected: Vec<usize>,
 }
 impl Manager {
+    pub fn cancel_jump(&self) {
+        if let Some((c, _)) = &self.jump {
+            c.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    pub fn jump_panel(&mut self, ctx: &egui::Context, stop: bool) -> bool {
+        let Some((_, rx)) = &self.jump else {
+            return false;
+        };
+        if stop {
+            self.cancel_jump()
+        }
+        match rx.try_recv() {
+            Ok(msg) => {
+                self.notice = msg;
+                self.jump = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.notice = "Preview interrupted".into();
+                self.jump = None;
+            }
+            Err(_) => {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.spinner();
+                    ui.heading("Seeking incident · keep ACC in focus");
+                    if ui.button("Cancel jump (F9)").clicked() {
+                        self.cancel_jump()
+                    }
+                });
+            }
+        }
+        true
+    }
+
     fn auto_start(&mut self, live: bool, key: (u16, u16, u8)) -> bool {
         if live && self.paused != Some(key) {
             self.paused = None;
@@ -399,6 +434,13 @@ impl App {
             .as_ref()
             .is_some_and(|j| j.progress.lock_ok().running);
         let ready = idle && fresh(acc) && !acc.readonly && acc.realtime.replay_playing;
+        if !ready {
+            theme::hint(
+                ui,
+                "Jump and recording need an active writable ACC replay. Play it briefly after loading and finish any running recording.",
+            );
+        }
+        let me = r.me;
         for (car, ids) in r.groups(&m.filter) {
             ui.push_id(car, |ui| {
                 if m.filter.group {
@@ -457,6 +499,14 @@ impl App {
                             {
                                 jump = Some(i.ms.saturating_add(r.offset_ms));
                             }
+                            if me>0 && i.cars.contains(&me) {
+                                if let Some(&opponent)=i.cars.iter().find(|&&n|n>0 && n!=me){
+                                    let time=i.ms.checked_add(r.offset_ms).filter(|v|*v>=0);
+                                    if ui.add_enabled(ready && time.is_some(),egui::Button::new(format!("Record vs #{opponent}"))).on_hover_text("Start OBS recording for this incident only. Replaces current markers.").clicked(){
+                                        prepare=Some((me,opponent,me,vec![time.unwrap() as f32],true));
+                                    }
+                                }
+                            }
                         });
                         ui.collapsing("Details & video", |ui| {
                             if ui.button("Delete incident").clicked() {
@@ -508,11 +558,11 @@ impl App {
                 return
             };
             for reported in pair {
-                let button=egui::Button::new(format!("Replace markers · report #{reported}"));
-                if reported!=r.me && ui.add_enabled(idle,button).clicked() {
-                    let other=if reported==pair[0]{pair[1]}else{pair[0]};
-                    prepare=Some((r.me,reported,other,times.clone()));
-                }
+                if reported==r.me {continue}
+                let other=if reported==pair[0]{pair[1]}else{pair[0]};
+                let edit=ui.add_enabled(idle,egui::Button::new(format!("Prepare report #{reported}"))).clicked();
+                let start=ui.add_enabled(ready,egui::Button::new(format!("Record {} vs #{reported}",times.len()))).on_hover_text("Replace markers and record all selected incidents, including hidden ones.").clicked();
+                if edit||start{prepare=Some((r.me,reported,other,times.clone(),start));}
             }
         });
         if register {
@@ -521,7 +571,7 @@ impl App {
         if dirty {
             config::save_incidents(&m.data);
         }
-        if let Some((me, reported, other, times)) = prepare {
+        if let Some((me, reported, other, times, start)) = prepare {
             self.me = Some(me);
             self.reported = Some(reported);
             self.third_party = me != other;
@@ -537,30 +587,30 @@ impl App {
             self.markers = times;
             self.cfg.record_mode = RecordMode::Multi;
             self.tab = Tab::Record;
+            if start {
+                let views = self.planned_views();
+                let segs = self.segments(acc);
+                if !views.is_empty() && self.recording_problems(acc, &views, &segs).is_empty() {
+                    self.start_job(acc, false);
+                } else {
+                    self.f9_feedback(
+                        "Cannot record – check assignments in Record".into(),
+                        false,
+                        false,
+                    );
+                }
+            }
         }
-        if let Some(ms) = jump {
-            self.run_replay_test("Incident", move |a| {
-                let snap = a.snapshot();
-                let rt = &snap.realtime;
-                if !fresh(&snap) || !rt.replay_playing {
-                    return "Replay unavailable".into();
-                }
-                match recorder::seek_replay(
-                    a,
-                    (ms as f32 - 10000.).max(0.),
-                    30000.,
-                    rt.focused_car_index.max(0),
-                    (&rt.camera_set, &rt.camera),
-                    None,
-                    &std::sync::atomic::AtomicBool::new(false),
-                ) {
-                    Ok(Some(_)) => "Jumped".into(),
-                    Ok(None) => "Jump failed".into(),
-                    Err(e) => e,
-                }
+        if let (Some(ms), Some(client)) = (jump, self.acc.clone()) {
+            let cfg = self.cfg.clone();
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (tx, rx) = channel();
+            self.manager.jump = Some((cancel.clone(), rx));
+            std::thread::spawn(move || {
+                let result = recorder::jump::preview(&client, ms, &cfg, &cancel);
+                let _ = tx.send(result.unwrap_or_else(|e| format!("Preview: {e}")));
             });
         }
-        self.test_result_ui(ui);
     }
 }
 

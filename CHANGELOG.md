@@ -3,6 +3,7 @@
 Version scheme x.y.z: major extensions or design changes increase x, small feature changes y, bug fixes z.
 
 ## 0.12.0 – Unreleased
+- Start recordings from Incidents. Preview jumps now support saved replay controls, position checks and cancellation.
 - Optional automatic incident capture for qualifying and races, editable server-based titles and driver selection.
 - Delete individual incidents or entire sessions with confirmation.
 - Experimental local ACC v25 replay scanner for possible contacts.
