@@ -519,12 +519,17 @@ pub mod bar {
 
 /// Fallback: cycle through the cars with Shift+arrow right until ACC focuses the target.
 pub fn focus_by_bar(acc: &AccClient, idx: u16, is_own: bool, gap_ms: u64, c: &AtomicBool) -> Result<bool, String> {
-    let matches = |f: i32| f == idx as i32 || f == idx as i32 + 1000 || f + 1000 == idx as i32;
+    focus_by_bar_checked(acc, idx, is_own, gap_ms, c, || check_cancel(c))
+}
+
+fn focus_by_bar_checked(acc: &AccClient, idx: u16, is_own: bool, gap_ms: u64, c: &AtomicBool, check: impl Fn() -> Result<(), String>) -> Result<bool, String> {
+    let matches = |f: i32| jump::focused(f, idx);
     if matches(acc.snapshot().realtime.focused_car_index) {
         return Ok(true);
     }
     if is_own {
         // Own car: Shift+arrow up instead of cycling
+        check()?;
         bar::own_car(gap_ms);
         let t = Instant::now();
         while t.elapsed() < Duration::from_millis(1000) {
@@ -539,7 +544,7 @@ pub fn focus_by_bar(acc: &AccClient, idx: u16, is_own: bool, gap_ms: u64, c: &At
     let mut seen = std::collections::HashSet::new();
     seen.insert(first);
     for i in 0..100 {
-        check_cancel(c)?;
+        check()?;
         bar::next_car(gap_ms);
         sleep_cancellable(Duration::from_millis(200), c)?;
         let f = acc.snapshot().realtime.focused_car_index;
@@ -1377,8 +1382,14 @@ mod sim {
         }
         let mut cfg = crate::config::Config::default();
         cfg.replay_mode = crate::config::ReplayMode::Api;
+        jump::focus(&acc, 1, &cfg, &AtomicBool::new(false)).unwrap();
+        assert_eq!(acc.snapshot().realtime.focused_car_index, 1);
+        assert!(acc.snapshot().realtime.current_time_ms() >= 500000.);
         jump::preview(&acc, 374000, jump::Destination::LeadIn, &cfg, &AtomicBool::new(false)).unwrap();
         assert!((acc.snapshot().realtime.current_time_ms() - 364000.).abs() < 1500.);
+        assert_eq!(acc.snapshot().realtime.focused_car_index, 1);
+        jump::focus(&acc, 0, &cfg, &AtomicBool::new(false)).unwrap();
+        assert_eq!(acc.snapshot().realtime.focused_car_index, 0);
         jump::preview(&acc, 374000, jump::Destination::LeadIn, &cfg, &AtomicBool::new(false)).unwrap();
         assert!((acc.snapshot().realtime.current_time_ms() - 364000.).abs() < 1500.);
         acc.disconnect();

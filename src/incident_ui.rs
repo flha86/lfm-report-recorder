@@ -338,7 +338,7 @@ impl Manager {
                     ui.spinner();
                     ui.heading(&self.jump_label);
                     ui.label("Keep ACC in focus");
-                    if ui.button("Cancel jump (F9)").clicked() {
+                    if ui.button("Cancel (F9)").clicked() {
                         self.cancel_jump()
                     }
                 });
@@ -408,6 +408,30 @@ fn number(ui: &mut egui::Ui, label: &str, n: &mut i32) -> bool {
     ui.label(label);
     ui.add(egui::DragValue::new(n).range(0..=99999)).changed()
 }
+fn incident_car(
+    acc: &AccState,
+    ids: &std::collections::BTreeMap<i32, u16>,
+    manual: &HashMap<i32, u16>,
+    number: i32,
+    report: i32,
+) -> Option<u16> {
+    if number <= 0 {
+        return None;
+    }
+    let id = ids
+        .get(&number)
+        .copied()
+        .or_else(|| acc.car_index_for_race_number(number))
+        .or_else(|| manual.get(&report).copied())?;
+    if acc
+        .cars
+        .get(&id)
+        .is_some_and(|c| c.race_number > 0 && c.race_number != number)
+    {
+        return acc.car_index_for_race_number(number);
+    }
+    Some(id)
+}
 type JumpRequest = (i32, recorder::jump::Destination, String);
 
 fn jump_buttons(
@@ -441,6 +465,71 @@ fn jump_buttons(
     }
 }
 
+// A row always prepares one fixed marker. Only the explicit bulk action may start OBS.
+fn review_row(
+    ui: &mut egui::Ui,
+    me: i32,
+    cars: [i32; 2],
+    time: Option<i32>,
+    enabled: bool,
+) -> Option<(i32, i32, i32, Vec<f32>, bool)> {
+    let [a, b] = cars;
+    let valid = a > 0 && b > 0 && a != b && time.is_some();
+    let mut choice = None;
+    let hint = "Open Record for review. Replaces current markers and extra views. OBS stays idle.";
+    ui.add_enabled_ui(enabled && valid, |ui| {
+        if cars.contains(&me) && me > 0 {
+            if ui.button("Record").on_hover_text(hint).clicked() {
+                choice = Some((me, if me == a { b } else { a }, me));
+            }
+        } else {
+            ui.menu_button("Record", |ui| {
+                if me <= 0 {
+                    ui.label("Choose your car, or set My car above for a third-party report.");
+                }
+                for (reported, other) in [(a, b), (b, a)] {
+                    let label = if me > 0 {
+                        format!("Report #{reported}")
+                    } else {
+                        format!("I am #{other} · report #{reported}")
+                    };
+                    if ui.button(label).clicked() {
+                        choice = Some((if me > 0 { me } else { other }, reported, other));
+                        ui.close_menu();
+                    }
+                }
+            })
+            .response
+            .on_hover_text(hint);
+        }
+    })
+    .response
+    .on_disabled_hover_text(
+        "Check both cars, replay offset and driver mapping. Finish any running recording first.",
+    );
+    let (own, reported, other) = choice?;
+    Some((own, reported, other, vec![time? as f32], false))
+}
+
+fn prefill_lfm(title: &str, key: Option<(u64, i64)>, input: &mut String, selected: &mut i64) {
+    let mut fields = title.split(" · ");
+    let id = fields
+        .next()
+        .and_then(|v| v.strip_prefix("LFM "))
+        .and_then(|v| v.parse::<u64>().ok());
+    let split = fields
+        .next()
+        .and_then(|v| v.strip_prefix("Split "))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    if let Some((id, split)) = key.or_else(|| id.map(|id| (id, split))) {
+        *input = id.to_string();
+        *selected = split;
+    } else {
+        input.clear();
+        *selected = 1;
+    }
+}
 fn replay_list(r: &Race, track: &str) -> (LfmSession, Option<i32>) {
     let linked = r.entry.key.is_some();
     let number = |n| if linked { r.entry.report(n) } else { n };
@@ -487,23 +576,12 @@ impl App {
         let tip = "Replaces the current driver list, roles and manual assignments. Uses linked LFM names where available.";
         if import.on_hover_text(tip).clicked() {
             let (session, me) = replay_list(r, &acc.track_name);
-            let mut fields = r.title.split(" · ");
-            let id = fields
-                .next()
-                .and_then(|v| v.strip_prefix("LFM "))
-                .and_then(|v| v.parse::<u64>().ok());
-            let split = fields
-                .next()
-                .and_then(|v| v.strip_prefix("Split "))
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(1);
-            if let Some((id, split)) = r.entry.key.or_else(|| id.map(|id| (id, split))) {
-                self.race_id_input = id.to_string();
-                self.split = split;
-            } else {
-                self.race_id_input.clear();
-                self.split = 1;
-            }
+            prefill_lfm(
+                &r.title,
+                r.entry.key,
+                &mut self.race_id_input,
+                &mut self.split,
+            );
             self.acc_list_pending = None;
             self.apply_session(session, me);
             self.lfm_status = "Using drivers from the replay".into();
@@ -679,7 +757,7 @@ impl App {
             return;
         }
         let mut register = false;
-        let mut jump = None;
+        let mut action = None;
         let mut prepare = None;
         theme::subhead(ui, "Incident manager");
         ui.horizontal_wrapped(|ui| {
@@ -928,6 +1006,7 @@ impl App {
                 "Jump and recording need an active writable ACC replay. Play it briefly after loading and finish any running recording.",
             );
         }
+        ui.label("Both jumps focus car A. Focus A / B switches cars without seeking.");
         let me = r.me;
         for (car, ids) in r.groups(&m.filter) {
             ui.push_id(car, |ui| {
@@ -981,22 +1060,60 @@ impl App {
                                             .changed();
                                     }
                                 });
-                            if let Some(ms)=i.ms.checked_add(r.offset_ms) {
-                                ui.push_id((m.race,car,id,i.ms),|ui|{
-                                    jump_buttons(ui,id,ms,jump_ready,&mut jump);
+                            let cars = i.cars.map(|n| {
+                                let report = r.entry.report(n);
+                                let idx =
+                                    incident_car(acc, &r.car_ids, &self.manual_map, n, report);
+                                (n, idx)
+                            });
+                            if let Some(ms) = i.ms.checked_add(r.offset_ms) {
+                                ui.push_id((m.race, car, id, i.ms), |ui| {
+                                    let mut jump = None;
+                                    jump_buttons(ui, id, ms, jump_ready, &mut jump);
+                                    if let Some((ms, dest, label)) = jump {
+                                        action.get_or_insert((Some((ms, dest)), cars[0], label));
+                                    }
                                 });
                             }
-                            if me>0 && i.cars.contains(&me) {
-                                if let Some(&opponent)=i.cars.iter().find(|&&n|n>0 && n!=me){
-                                    let time=i.ms.checked_add(r.offset_ms).filter(|v|*v>=0);
-                                    if ui.add_enabled(ready && !conflict && !mismatch && time.is_some(),egui::Button::new(format!("Record vs #{opponent}"))).on_hover_text("Start OBS recording for this incident only. Replaces current markers.").clicked(){
-                                        prepare=Some((me,opponent,me,vec![time.unwrap() as f32],true));
-                                    }
+                            for (side, (n, idx)) in ["A", "B"].into_iter().zip(cars) {
+                                let allowed = ready && !wrong_file && !unbound && idx.is_some();
+                                let label = format!("Focus {side} · #{n}");
+                                if ui
+                                    .add_enabled(allowed, egui::Button::new(&label))
+                                    .on_hover_text(
+                                        "Switch car without seeking or changing playback",
+                                    )
+                                    .on_disabled_hover_text(
+                                        "Load the matching replay and assign this car first",
+                                    )
+                                    .clicked()
+                                {
+                                    action.get_or_insert((None, (n, idx), label));
                                 }
                             }
+                            let time = i.ms.checked_add(r.offset_ms).filter(|v| *v >= 0);
+                            if let Some(review) = review_row(
+                                ui,
+                                me,
+                                i.cars,
+                                time,
+                                idle && !conflict
+                                    && !mismatch
+                                    && !wrong_file
+                                    && self.lfm_rx.is_none()
+                                    && self.acc_list_pending.is_none(),
+                            ) {
+                                prepare = Some(review);
+                            }
                         });
-                        let participants=i.cars.iter().filter_map(|n|labels.get(n).map(|name|format!("#{n} {name}"))).collect::<Vec<_>>();
-                        if !participants.is_empty(){ui.label(participants.join(" ↔ "));}
+                        let participants = i
+                            .cars
+                            .iter()
+                            .filter_map(|n| labels.get(n).map(|name| format!("#{n} {name}")))
+                            .collect::<Vec<_>>();
+                        if !participants.is_empty() {
+                            ui.label(participants.join(" ↔ "));
+                        }
                         ui.collapsing("Details & video", |ui| {
                             if ui.button("Delete incident").clicked() {
                                 m.delete = Some(Some(id));
@@ -1050,12 +1167,33 @@ impl App {
                 if reported==r.me {continue}
                 let other=if reported==pair[0]{pair[1]}else{pair[0]};
                 let edit=ui.add_enabled(idle && !conflict && !mismatch,egui::Button::new(format!("Prepare report #{reported}"))).clicked();
-                let start=ui.add_enabled(ready && !conflict && !mismatch,egui::Button::new(format!("Record {} vs #{reported}",times.len()))).on_hover_text("Replace markers and record all selected incidents, including hidden ones.").clicked();
+                let start=ui.add_enabled(ready && !conflict && !mismatch,egui::Button::new(format!("Record now · {} vs #{reported}",times.len()))).on_hover_text("Replace markers and record all selected incidents, including hidden ones.").clicked();
                 if edit||start{prepare=Some((r.me,reported,other,times.clone(),start));}
             }
         });
+        let import = if prepare.is_some()
+            && list.is_none()
+            && !r.names.is_empty()
+            && r.replay_file.is_some()
+        {
+            prefill_lfm(
+                &r.title,
+                r.entry.key,
+                &mut self.race_id_input,
+                &mut self.split,
+            );
+            Some(replay_list(r, &acc.track_name).0)
+        } else {
+            None
+        };
         let prepare = prepare.map(|(me, reported, other, times, start)| {
-            let num = |n| if list.is_some() { r.entry.report(n) } else { n };
+            let num = |n| {
+                if list.is_some() || import.as_ref().is_some_and(|s| s.race_id > 0) {
+                    r.entry.report(n)
+                } else {
+                    n
+                }
+            };
             let names = [me, reported, other].map(|n| {
                 r.entry
                     .name(n)
@@ -1072,6 +1210,15 @@ impl App {
             config::save_incidents(&m.data);
         }
         if let Some((me, reported, other, times, start, names)) = prepare {
+            if let Some(session) = import {
+                self.extra = session
+                    .drivers
+                    .iter()
+                    .map(|d| (d.race_number, Role::None))
+                    .collect();
+                self.session = Some(session);
+                self.lfm_status = "Using drivers from the replay".into();
+            }
             self.me = Some(me);
             self.reported = Some(reported);
             self.third_party = me != other;
@@ -1100,15 +1247,29 @@ impl App {
                 }
             }
         }
-        if let (Some((ms, destination, description)), Some(client)) = (jump, self.acc.clone()) {
+        if let (Some((seek, (number, index), description)), Some(client)) =
+            (action, self.acc.clone())
+        {
             let cfg = self.cfg.clone();
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (tx, rx) = channel();
             self.manager.jump_label = description.clone();
             self.manager.jump = Some((cancel.clone(), rx));
             std::thread::spawn(move || {
-                let result = recorder::jump::preview(&client, ms, destination, &cfg, &cancel);
-                let _ = tx.send(format!("{description} · {}", result.unwrap_or_else(|e| e)));
+                let focus = match index {
+                    Some(idx) => recorder::jump::focus(&client, idx, &cfg, &cancel)
+                        .map(|_| format!("Focused #{number}"))
+                        .unwrap_or_else(|e| format!("Focus #{number}: {e}")),
+                    None => "Car A unassigned · focus unchanged".into(),
+                };
+                let result = if let Some((ms, destination)) = seek {
+                    let time = recorder::jump::preview(&client, ms, destination, &cfg, &cancel)
+                        .unwrap_or_else(|e| e);
+                    format!("{description} · {focus} · {time}")
+                } else {
+                    format!("{description} · {focus}")
+                };
+                let _ = tx.send(result);
             });
         }
     }
@@ -1228,4 +1389,51 @@ fn replay_drivers_keep_camera_numbers_and_linked_names() {
     assert_eq!(me, Some(18));
     assert_eq!(list.drivers[0].race_number, 18);
     assert_eq!(full_name(&list.drivers[0]), "Linked Driver");
+}
+
+#[test]
+fn focus_uses_replay_id_before_corrected_report_number() {
+    let ids = std::collections::BTreeMap::from([(90, 1001), (27, 1002)]);
+    let manual = HashMap::from([(27, 12)]);
+    let acc = AccState::default();
+    assert_eq!(incident_car(&acc, &ids, &manual, 90, 27), Some(1001));
+    assert_eq!(incident_car(&acc, &ids, &manual, 27, 90), Some(1002));
+    assert_eq!(incident_car(&acc, &ids, &manual, 0, 27), None);
+    assert_eq!(incident_car(&acc, &ids, &manual, 8, 27), Some(12));
+}
+
+#[test]
+fn record_row_reviews_both_orders_without_starting_obs() {
+    for cars in [[969, 111], [111, 969]] {
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<egui::Event>| {
+            let mut result = None;
+            let mut pos = egui::Pos2::ZERO;
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        pos = ui.next_widget_position() + egui::vec2(12., 8.);
+                        result = review_row(ui, 969, cars, Some(374000), true);
+                    });
+                },
+            );
+            (pos, result)
+        };
+        let pos = frame(vec![]).0;
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+        assert_eq!(
+            frame(vec![click(false)]).1,
+            Some((969, 111, 969, vec![374000.], false))
+        );
+    }
 }
