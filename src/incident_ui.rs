@@ -7,6 +7,7 @@ struct ScanResult {
     race: Option<Race>,
 }
 struct Pending {
+    suggestions: Receiver<Vec<(PathBuf, f64)>>,
     rx: Receiver<Result<ScanResult, String>>,
     clock: Option<Clock>,
 }
@@ -23,6 +24,8 @@ pub struct Manager {
     scan: Option<Pending>,
     observed: Option<(Clock, Instant)>,
     attempted: bool,
+    suggestions: Vec<(PathBuf, f64)>,
+    track_requested: bool,
     loaded: Option<String>,
     detection: String,
 
@@ -46,7 +49,10 @@ impl Manager {
             .filter_map(|r| r.replay_file.clone())
             .collect();
         let (tx, rx) = channel();
+        let (choices, suggestions) = channel();
+        self.suggestions.clear();
         self.scan = Some(Pending {
+            suggestions,
             rx,
             clock: clock.clone(),
         });
@@ -57,7 +63,11 @@ impl Manager {
                 let path = match manual {
                     Some(path) => path,
                     None => {
-                        replay_files::locate(clock.as_ref().ok_or("Replay unavailable")?, roots)?
+                        replay_files::locate(clock.as_ref().ok_or("Replay unavailable")?, roots)
+                            .map_err(|e| {
+                                let _ = choices.send(e.choices);
+                                e.message
+                            })?
                     }
                 };
                 let key = replay_files::identity(&path).ok_or("Cannot read replay file")?;
@@ -87,6 +97,7 @@ impl Manager {
             self.attempted = false;
             self.loaded = None;
             self.detection.clear();
+            self.suggestions.clear();
         }
         if let Some(task) = &self.scan {
             let valid = task.clock.as_ref().is_none_or(|a| {
@@ -97,6 +108,9 @@ impl Manager {
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
                 Err(_) => Err("Replay scan interrupted".into()),
             };
+            if valid {
+                self.suggestions = task.suggestions.try_recv().unwrap_or_default();
+            }
             let automatic = task.clock.is_some();
             self.scan = None;
             if !valid {
@@ -310,6 +324,11 @@ impl App {
                     None
                 }
             };
+            if !live && !m.track_requested && client.state.lock_ok().realtime.replay_playing {
+                m.track_requested = client.request_track_data().is_ok();
+            } else if live {
+                m.track_requested = false;
+            }
             m.replay_poll(clock);
         }
         let mut dirty = false;
@@ -414,6 +433,22 @@ impl App {
         if !m.detection.is_empty() {
             ui.label(&m.detection);
         }
+        if enabled && !m.suggestions.is_empty() && m.active.is_none() {
+            let mut selected = None;
+            for (p, t) in &m.suggestions {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                if ui
+                    .button(format!("Open {name} · {t:.2} s"))
+                    .on_hover_text(p.display().to_string())
+                    .clicked()
+                {
+                    selected = Some(p.clone());
+                }
+            }
+            if let Some(p) = selected {
+                m.begin_scan(Some(p), None);
+            }
+        }
         if m.scan.is_some() {
             ui.spinner();
             ui.label("Checking replay…");
@@ -447,7 +482,8 @@ impl App {
                 {
                     m.begin_scan(Some(PathBuf::from(m.path.trim().trim_matches('"'))), None);
                 }
-                if enabled && m.observed.is_some() && ui.button("Detect again").clicked() {
+                if enabled && acc.realtime.replay_playing && ui.button("Detect again").clicked() {
+                    m.track_requested = false;
                     m.attempted = false;
                 }
             });
@@ -762,11 +798,12 @@ impl App {
                                             .changed();
                                     }
                                 });
-                            if ui
-                                .add_enabled(ready, egui::Button::new("Jump −10s"))
-                                .clicked()
-                            {
-                                jump = Some(i.ms.saturating_add(r.offset_ms));
+                            use recorder::jump::Destination;
+                            for (label,destination) in [("Jump to Incident",Destination::Incident),("Jump −10s",Destination::LeadIn)] {
+                                let ms=i.ms.saturating_add(r.offset_ms);
+                                if ui.add_enabled(ready,egui::Button::new(label))
+                                    .on_hover_text(format!("Replay target {}",fmt_time(destination.target(ms).unwrap_or_default())))
+                                    .clicked(){jump=Some((ms,destination));}
                             }
                             if me>0 && i.cars.contains(&me) {
                                 if let Some(&opponent)=i.cars.iter().find(|&&n|n>0 && n!=me){
@@ -882,13 +919,13 @@ impl App {
                 }
             }
         }
-        if let (Some(ms), Some(client)) = (jump, self.acc.clone()) {
+        if let (Some((ms, destination)), Some(client)) = (jump, self.acc.clone()) {
             let cfg = self.cfg.clone();
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (tx, rx) = channel();
             self.manager.jump = Some((cancel.clone(), rx));
             std::thread::spawn(move || {
-                let result = recorder::jump::preview(&client, ms, &cfg, &cancel);
+                let result = recorder::jump::preview(&client, ms, destination, &cfg, &cancel);
                 let _ = tx.send(result.unwrap_or_else(|e| format!("Preview: {e}")));
             });
         }
