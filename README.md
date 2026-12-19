@@ -180,11 +180,27 @@ The source code is licensed under the [MIT License](LICENSE). The bundled Fira S
 
 ## Incident manager (experimental)
 
+### Automatic capture
+
+Enable **Incidents → Auto capture** once. With the recorder running and connected, live qualifying and race sessions each start a new archive entry, including offline sessions. Practice stays manual. Stop pauses the current session. Turning off automatic capture prevents future starts. After interrupted telemetry, capture may resume in a separate entry. Verify My car # before using Mine.
+
+The editable title uses the server name from the local AC2.log when available, track, session type and local time. LFM labels with a unique 5–9 digit number are shortened to the presumed session ID and split if recognized. Check this against the event before reporting.
+
+### Scan a saved replay
+
+While capture is stopped, paste the extracted .rpy path into Incidents and click **Scan replay**. Select your driver, then enable **Mine**. The experimental reader supports the tested ACC v25 layout up to 512 MiB. It checks all pairs using approximate vehicle rectangles. Replay? entries are candidates and may include near misses or miss real contacts. The reader uses the embedded server name and keeps the filename. LFMPR practice labels are preserved without inferring a session ID. Tested with one offline race and one online practice. Other layouts, including nonconsecutive car IDs, may be unsupported. Verify the replay and timing before recording.
+
+Use **Details & video → Delete incident** or **Delete session** and confirm. Session deletion removes all its entries. Video files and recording history are kept.
+
+### Manual capture and review
+
 1. Connect to ACC. Load the entry list in Record, select your number, then open **Incidents → New session**. Use a separate session for each race. Check **My car #**.
 2. **Start live capture** collects ACC Accident messages while connected. F8 adds a personal marker. Once enabled, F8 stays registered until exit and only marks during capture. Stop capture before opening a replay. Capture also stops on stale telemetry, a changed session key or replay playback.
 3. Open the matching replay yourself. Use **Jump −10s** with writable ACC broadcasting and active replay telemetry. Adjust the signed replay offset in milliseconds if the clocks differ. **Mark now** can also bookmark the current replay position.
 4. Check the message and fill in A/B and lap. Zero means unknown. ACC can report solo accidents or separate messages for each participant. Only exact repeats with identical car index and timestamp are suppressed. Dismiss redundant alerts. **Mine** filters assigned numbers, including your manual markers. Grouping uses race numbers, so teammates share a group.
-5. Check the current entry list and select one or more incidents for the same pair. Selections survive filtering. Choose whom to report. This replaces Multi markers and resets extra views. Verify the plan in Record before starting. No automatic recording or submission occurs.
+5. Check the current entry list and select one or more incidents for the same pair. Selections survive filtering. Use **Prepare report** to review the plan or **Record … vs #** to start with the current recording settings. The row action records only that incident against the other driver. The selection action includes hidden selections. Both replace Multi markers and reset extra views. Missing assignments must be completed in Record with Take focus. OBS preflight still runs. Submission remains manual.
+
+**Jump −10s** uses the replay control mode in Settings. For saved replays, choose Automatic or Keyboard only and enable the replay bar. Keep ACC in focus. Five-second steps can land up to 2.5 seconds either side of the target. F9 (when registered) cancels navigation. Check the reached time in Incidents.
 6. Under **Details & video**, link a finished recording from history to set Recorded. Update Submitted manually after filing. Notes, video paths, status and incidents are local in incidents.json next to config.json.
 
 For the Overlay Suite, reuse src/incidents.rs (serde only). The host supplies session boundaries, live signals and persistence. The egui adapter, global hotkey, ACC connection and OBS job remain in the standalone app.

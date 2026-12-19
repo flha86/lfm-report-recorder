@@ -249,3 +249,18 @@ mod tests {
         assert_eq!(today().len(), 10);
     }
 }
+
+pub fn now() -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+        let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+        unsafe { GetLocalTime(&mut t) };
+        format!("{:04}-{:02}-{:02} {:02}:{:02}", t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute)
+    }
+    #[cfg(not(windows))]
+    {
+        let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        format!("{} {:02}:{:02} UTC",today(),s/3600%24,s/60%60)
+    }
+}
