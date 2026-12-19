@@ -88,6 +88,7 @@ fn parse(d: &[u8]) -> Option<Race> {
         if !(1..=99999).contains(&n) || r.names.insert(n, team.to_owned()).is_some() {
             return None;
         }
+        r.car_ids.insert(n, u16::from_le_bytes(id_bytes(i)?));
         numbers.push(n);
         pos += 4;
     }
@@ -246,6 +247,7 @@ fn offline_replay() {
     let d = std::fs::read(std::env::var("ACC_REPLAY_FIXTURE").unwrap()).unwrap();
     let r = parse(&d).unwrap();
     assert_eq!(r.names.len(), 23);
+    assert_eq!(r.car_ids.get(&969), Some(&19));
     for (n, t) in [(111, 374000), (20, 418600)] {
         assert!(
             r.items
@@ -260,6 +262,7 @@ fn offline_replay() {
 fn online_practice() {
     let r = read(&std::env::var("ACC_PRACTICE_FIXTURE").unwrap()).unwrap();
     assert_eq!(r.names.len(), 7);
+    assert_eq!(r.car_ids.get(&90), Some(&1001));
     assert!(r.title.contains("#LFMPREU"));
     assert!(r.items.is_empty());
 }

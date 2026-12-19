@@ -188,9 +188,19 @@ The editable title uses the server name from the local AC2.log when available, t
 
 ### Scan a saved replay
 
-While capture is stopped, paste the extracted .rpy path into Incidents and click **Scan replay**. Select your driver, then enable **Mine**. The experimental reader supports the tested ACC v25 layout up to 512 MiB. It checks all pairs using approximate vehicle rectangles. Replay? entries are candidates and may include near misses or miss real contacts. The reader uses the embedded server name and keeps the filename. LFMPR practice labels are preserved without inferring a session ID. Tested with one offline race and one online practice. Other layouts, including nonconsecutive car IDs, may be unsupported. Verify the replay and timing before recording.
+Open a saved replay in ACC. Automatic detection is on by default and independent of live capture. With a stable replay clock the recorder searches Documents\Assetto Corsa Competizione\Replay, including subfolders up to six levels deep, plus the last folder used for a manual import. It checks the track suffix of the standard ACC filename and the duration in the v25 header (within 0.75 seconds of elapsed plus remaining time). This is an inferred match. Verify the displayed name before recording. An unchanged file already imported with this version reopens its archive entry.
+
+If telemetry is missing, the filename changed or there are multiple matches, click **Browse…** in Incidents and select the extracted .rpy file. Selection starts the scan. Use **Detect again** after a folder change. Race numbers and ACC IDs appear in the driver picker. During replay playback the selected import supplies fallback IDs when ACC and manual assignments have no mapping. Check the focus in ACC before recording.
+
+Select your driver, then enable **Mine**. The experimental reader supports the tested ACC v25 layout up to 512 MiB. It checks all pairs using approximate vehicle rectangles. Replay? entries are candidates and may include near misses or miss real contacts. The reader uses the embedded server name and keeps the filename. LFMPR practice labels are preserved without inferring a session ID. Tested with one offline race and one online practice. Other layouts, including nonconsecutive car IDs, may be unsupported. Verify the replay and timing before recording.
 
 Use **Details & video → Delete incident** or **Delete session** and confirm. Session deletion removes all its entries. Video files and recording history are kept.
+
+### LFM driver mapping
+
+Load the LFM entry list in Record. Incidents matches the session ID and split in the title. A single-split event only needs the ID. If identification is inconclusive, verify the event and choose **Link LFM**. The names are saved with the selected session. The incident list and filters use replay numbers.
+
+Under **Driver mapping**, equal numbers are the default. Choose a different LFM driver for one car, or set **From replay #**, choose **LFM −1** or **LFM +1** and check the preview before **Apply shift**. For example, starting at #12 with +1 maps replay #12 to LFM #13, #13 to #14 and so on. The shift replaces corrections in that range. Missing target numbers and duplicate assignments block the shift. Reset restores equal numbers. With the linked list loaded, reports use LFM numbers and names while the camera uses the original ACC car.
 
 ### Manual capture and review
 
