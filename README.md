@@ -180,6 +180,20 @@ The source code is licensed under the [MIT License](LICENSE). The bundled Fira S
 
 ## Incident manager (experimental)
 
+### Automatic capture
+
+Enable **Incidents → Auto capture** once. With the recorder running and connected, live qualifying and race sessions each start a new archive entry, including offline sessions. Practice stays manual. Stop pauses the current session. Turning off automatic capture prevents future starts. After interrupted telemetry, capture may resume in a separate entry. Verify My car # before using Mine.
+
+The editable title uses the server name from the local AC2.log when available, track, session type and local time. LFM labels with a unique 5–9 digit number are shortened to the presumed session ID and split if recognized. Check this against the event before reporting.
+
+### Scan a saved replay
+
+While capture is stopped, paste the extracted .rpy path into Incidents and click **Scan replay**. Select your driver, then enable **Mine**. The experimental reader supports the tested ACC v25 layout up to 512 MiB. It checks all pairs using approximate vehicle rectangles. Replay? entries are candidates and may include near misses or miss real contacts. It looks for a printable LFM label in the first MiB or filename and keeps the filename for identification. Only one offline replay has been validated. Verify the replay and timing before recording.
+
+Use **Details & video → Delete incident** or **Delete session** and confirm. Session deletion removes all its entries. Video files and recording history are kept.
+
+### Manual capture and review
+
 1. Connect to ACC. Load the entry list in Record, select your number, then open **Incidents → New session**. Use a separate session for each race. Check **My car #**.
 2. **Start live capture** collects ACC Accident messages while connected. F8 adds a personal marker. Once enabled, F8 stays registered until exit and only marks during capture. Stop capture before opening a replay. Capture also stops on stale telemetry, a changed session key or replay playback.
 3. Open the matching replay yourself. Use **Jump −10s** with writable ACC broadcasting and active replay telemetry. Adjust the signed replay offset in milliseconds if the clocks differ. **Mark now** can also bookmark the current replay position.

@@ -2,6 +2,11 @@
 
 Version scheme x.y.z: major extensions or design changes increase x, small feature changes y, bug fixes z.
 
+## 0.12.0 – Unreleased
+- Optional automatic incident capture for qualifying and races, editable server-based titles and driver selection.
+- Delete individual incidents or entire sessions with confirmation.
+- Experimental local ACC v25 replay scanner for possible contacts.
+
 ## 0.11.0 – 2026-12-13
 - The whole program is now in English: interface, messages, log, overlays, README and changelog
 - File name templates use English placeholders: `{race}`, `{split}`, `{event}`, `{track}`, `{date}`, `{reported}`, `{me}`, `{involved}`, `{mode}`, `{time}`. The German names of earlier versions (`{rennen}`, `{strecke}`, …) still work, and unchanged default templates are switched to the new defaults automatically

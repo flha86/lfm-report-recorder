@@ -30,6 +30,8 @@ pub const STATES: [Status; 5] = [
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Archive {
+    #[serde(default)]
+    pub automatic: bool,
     pub races: Vec<Race>,
 }
 
@@ -44,6 +46,8 @@ pub struct Race {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Incident {
+    #[serde(default)]
+    pub replay: bool,
     pub ms: i32,
     pub source: Option<(i32, i32)>,
     pub message: String,
@@ -80,7 +84,7 @@ impl Race {
         for (index, i) in self.items.iter().enumerate() {
             if f.mine && (self.me == 0 || !i.cars.contains(&self.me))
                 || f.driver > 0 && !i.cars.contains(&f.driver)
-                || f.manual && i.source.is_some()
+                || f.manual && (i.replay || i.source.is_some())
                 || f.lap > 0 && f.lap != i.lap
                 || f.status.is_some_and(|s| s != i.status)
             {

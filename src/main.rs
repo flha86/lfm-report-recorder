@@ -5,6 +5,8 @@
 mod acc;
 mod incidents;
 mod incident_ui;
+mod server;
+mod scan;
 mod config;
 mod hotkey;
 mod keys;
@@ -360,8 +362,8 @@ impl App {
         v
     }
 
-    fn poll(&mut self) {
-        self.poll_incidents();
+    fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_incidents(ctx);
         if let Some(rx) = &self.lfm_rx {
             if let Ok(res) = rx.try_recv() {
                 self.lfm_rx = None;
@@ -1018,7 +1020,7 @@ fn outline_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Respons
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll();
+        self.poll(ctx);
         ctx.request_repaint_after(Duration::from_millis(100));
         if self.capturing_key {
             let pressed = ctx.input(|i| {
