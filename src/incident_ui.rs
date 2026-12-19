@@ -5,6 +5,7 @@ struct ScanResult {
     path: PathBuf,
     key: String,
     race: Option<Race>,
+    duration_ms: f32,
 }
 struct Pending {
     suggestions: Receiver<Vec<(PathBuf, f64)>>,
@@ -28,6 +29,7 @@ pub struct Manager {
     suggestions: Vec<(PathBuf, f64)>,
     track_requested: bool,
     loaded: Option<String>,
+    pending_duration: Option<f32>,
     detection: String,
 
     race: usize,
@@ -57,6 +59,25 @@ impl Manager {
         }
         if !m.detection.is_empty() {
             ui.label(&m.detection);
+        }
+        let rt = &acc.realtime;
+        if rt.replay_playing {
+            if let Some(duration) = rt.file_duration_ms {
+                ui.label(format!(
+                    "Replay {} · file {} − remaining {}",
+                    fmt_time(rt.current_time_ms()),
+                    fmt_time(duration),
+                    fmt_time(rt.replay_remaining_ms)
+                ));
+            }
+            ui.collapsing("ACC clock diagnostics", |ui| {
+                ui.label(format!(
+                    "Session {:.3} s · replay {:.3} s · remaining {:.3} s",
+                    rt.session_time_ms / 1000.,
+                    rt.replay_session_time_ms / 1000.,
+                    rt.replay_remaining_ms / 1000.
+                ));
+            });
         }
         if enabled && !m.suggestions.is_empty() && m.active.is_none() {
             let mut selected = None;
@@ -166,14 +187,22 @@ impl Manager {
                     race.replay_file = Some(key.clone());
                     Some(race)
                 };
-                Ok(ScanResult { path, key, race })
+                let duration_ms = (replay_files::duration(&path)
+                    .ok_or("Missing replay duration")?
+                    * 1000.) as f32;
+                Ok(ScanResult {
+                    path,
+                    key,
+                    race,
+                    duration_ms,
+                })
             })();
             let _ = tx.send(result);
         });
     }
     fn replay_poll(&mut self, clock: Option<Clock>) {
         let changed = match (&self.observed, &clock) {
-            (Some((a, _)), Some(b)) => !a.same(b),
+            (Some((a, _)), Some(b)) => !a.same_track(b) || (self.loaded.is_some() && !a.same(b)),
             (None, None) => false,
             _ => true,
         };
@@ -186,7 +215,8 @@ impl Manager {
         }
         if let Some(task) = &self.scan {
             let valid = task.clock.as_ref().is_none_or(|a| {
-                !self.data.disable_replay_detection && clock.as_ref().is_some_and(|b| a.same(b))
+                !self.data.disable_replay_detection
+                    && clock.as_ref().is_some_and(|b| a.same_track(b))
             });
             let result = match task.rx.try_recv() {
                 Ok(r) => r,
@@ -228,6 +258,7 @@ impl Manager {
                         return;
                     }
                     self.loaded = Some(result.key);
+                    self.pending_duration = Some(result.duration_ms);
                     self.detection = format!(
                         "{} · {} possible contacts",
                         result
@@ -517,6 +548,20 @@ impl App {
                 m.track_requested = false;
             }
             m.replay_poll(clock);
+            let mut state = client.state.lock_ok();
+            if let Some(duration) = m.pending_duration.take() {
+                let rt = &mut state.realtime;
+                if rt.file_position(duration).is_some() {
+                    rt.file_duration_ms = Some(duration);
+                    m.observed = Clock::from_acc(&state).map(|c| (c, Instant::now()));
+                } else if rt.replay_playing {
+                    rt.file_duration_ms = None;
+                    m.loaded = None;
+                    m.detection = "Replay duration incompatible with ACC. Check the file.".into();
+                }
+            } else if m.loaded.is_none() {
+                state.realtime.file_duration_ms = None;
+            }
         }
         let mut dirty = false;
         if let Some(old) = m.active {
@@ -858,7 +903,15 @@ impl App {
         let wrong_file = r.replay_file.is_some() && m.loaded.is_some() && r.replay_file != m.loaded;
         let needs_bar = r.replay_file.is_some()
             && (!self.cfg.use_replay_bar || self.cfg.replay_mode == ReplayMode::Api);
-        let jump_ready = ready && !wrong_file && !needs_bar;
+        let unbound = r.replay_file.is_some()
+            && (m.loaded.is_none() || acc.realtime.file_duration_ms.is_none());
+        let jump_ready = ready && !wrong_file && !needs_bar && !unbound;
+        if unbound {
+            ui.colored_label(
+                WARN,
+                "Detect or open the active replay file before jumping.",
+            );
+        }
         if wrong_file {
             ui.colored_label(
                 WARN,

@@ -51,6 +51,7 @@ pub struct Realtime {
     pub replay_playing: bool,
     pub replay_session_time_ms: f32,
     pub replay_remaining_ms: f32,
+    pub file_duration_ms: Option<f32>,
     /// When this update was received
     pub received: Option<Instant>,
 }
@@ -58,11 +59,21 @@ pub struct Realtime {
 impl Realtime {
     /// Current position in the replay (or the session time if no replay is playing), in ms.
     pub fn current_time_ms(&self) -> f32 {
-        if self.replay_playing && self.replay_session_time_ms > 0.0 {
-            self.replay_session_time_ms
-        } else {
-            self.session_time_ms
+        if !self.replay_playing {
+            return self.session_time_ms;
         }
+        // The session clock may count down before green or reset at a phase boundary.
+        // File frames and incident times use the beginning of the saved replay.
+        if let Some(duration) = self.file_duration_ms {
+            return self.file_position(duration).unwrap_or(0.);
+        }
+        self.replay_session_time_ms.max(0.)
+    }
+
+    pub fn file_position(&self, duration: f32) -> Option<f32> {
+        let left = self.replay_remaining_ms;
+        (self.replay_playing && left > 0. && left <= duration + 500.)
+            .then(|| (duration - left).max(0.))
     }
 }
 
@@ -463,6 +474,7 @@ pub fn handle_packet(data: &[u8], st: &mut AccState) -> Result<bool, String> {
                 replay_playing: replay,
                 replay_session_time_ms: rst,
                 replay_remaining_ms: rrem,
+                file_duration_ms: st.realtime.file_duration_ms.filter(|&d| replay && rrem >= 0. && rrem <= d + 500.),
                 received: Some(Instant::now()),
             };
         }
@@ -513,7 +525,11 @@ pub fn handle_packet(data: &[u8], st: &mut AccState) -> Result<bool, String> {
         }
         IN_TRACK_DATA => {
             let _conn = r.i32()?;
-            st.track_name = r.string()?;
+            let track = r.string()?;
+            if track != st.track_name {
+                st.realtime.file_duration_ms = None;
+            }
+            st.track_name = track;
             let _track_id = r.i32()?;
             let _meters = r.i32()?;
             let sets = r.u8()?;
@@ -715,6 +731,12 @@ mod tests {
         assert!(st.realtime.replay_playing);
         assert_eq!(st.realtime.current_time_ms(), 60000.0);
         assert_eq!(st.realtime.camera, "Chase");
+        st.realtime.file_duration_ms = Some(175000.);
+        handle_packet(&p, &mut st).unwrap();
+        assert_eq!(st.realtime.current_time_ms(),170000.);
+        st.realtime.file_duration_ms = Some(3000.);
+        handle_packet(&p, &mut st).unwrap();
+        assert_eq!(st.realtime.file_duration_ms,None);
     }
 
     #[test]

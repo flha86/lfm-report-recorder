@@ -18,13 +18,20 @@ impl Clock {
     pub fn from_acc(s: &AccState) -> Option<Self> {
         let r = &s.realtime;
         let track = normalize(&s.track_name);
-        let total = (r.replay_session_time_ms as f64 + r.replay_remaining_ms as f64) / 1000.;
+        let total = r
+            .file_duration_ms
+            .unwrap_or(r.replay_session_time_ms.max(0.) + r.replay_remaining_ms)
+            as f64
+            / 1000.;
         (r.replay_playing
-            && r.replay_session_time_ms >= 0.
+            && r.replay_session_time_ms.is_finite()
             && r.replay_remaining_ms > 0.
             && (1.0..86400.).contains(&total)
             && !track.is_empty())
         .then_some(Self { track, total })
+    }
+    pub fn same_track(&self, b: &Self) -> bool {
+        self.track == b.track
     }
     pub fn same(&self, b: &Self) -> bool {
         self.track == b.track && (self.total - b.total).abs() < 0.5
@@ -73,7 +80,7 @@ fn eligible(p: &Path) -> bool {
                 .contains("highlights")
         })
 }
-fn duration(path: &Path) -> Option<f64> {
+pub fn duration(path: &Path) -> Option<f64> {
     let mut bytes = [0; 26];
     std::fs::File::open(path)
         .ok()?
@@ -125,6 +132,11 @@ pub fn locate(clock: &Clock, roots: Vec<PathBuf>) -> Result<PathBuf, SearchError
     choices.sort_by(|a, b| delta(a.1).total_cmp(&delta(b.1)));
     let matches = choices.iter().take_while(|(_, t)| delta(*t) <= 3.).count();
     if matches == 1 {
+        return Ok(choices.remove(0).0);
+    }
+    // Before green the reported sum can be shorter than the file. Only
+    // infer a longer duration if there is exactly one full replay on track.
+    if choices.len() == 1 && choices[0].1 > clock.total {
         return Ok(choices.remove(0).0);
     }
     let message = format!(
@@ -234,6 +246,14 @@ fn real_replay_headers() {
         let path = locate(&Clock::from_acc(&s).unwrap(), vec![dir.clone()]).unwrap();
         let race = crate::scan::read(path.to_str().unwrap()).unwrap();
         assert_eq!(race.car_ids[&number], index);
+        if number == 969 {
+            s.realtime.replay_session_time_ms = 0.;
+            s.realtime.replay_remaining_ms = 364874.;
+            let early = Clock::from_acc(&s).unwrap();
+            assert_eq!(locate(&early, vec![dir.clone()]).unwrap(), path);
+            s.realtime.file_duration_ms = Some((self::duration(&path).unwrap() * 1000.) as f32);
+            assert!((s.realtime.current_time_ms() - 59000.).abs() < 5.);
+        }
     }
 }
 
@@ -270,7 +290,14 @@ fn exclude_highlights_before_ranking() {
         423.874,
     );
     assert_eq!(locate(&clock, vec![root.clone()]).unwrap(), full);
-    for p in [full, clip, renamed, other] {
+    let early = Clock {
+        track: clock.track.clone(),
+        total: 364.874,
+    };
+    assert!(locate(&early, vec![root.clone()]).is_err());
+    std::fs::remove_file(other).unwrap();
+    assert_eq!(locate(&early, vec![root.clone()]).unwrap(), full);
+    for p in [full, clip, renamed] {
         std::fs::remove_file(p).unwrap();
     }
     std::fs::remove_dir(root).unwrap();
