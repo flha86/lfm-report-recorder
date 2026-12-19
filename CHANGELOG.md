@@ -3,6 +3,7 @@
 Version scheme x.y.z: major extensions or design changes increase x, small feature changes y, bug fixes z.
 
 ## 0.15.0 – Unreleased
+- Open Record from an incident row to review drivers and a fixed time marker before starting OBS.
 - Focus car A before either incident jump. Switch between A and B without seeking using the focus buttons in each row.
 
 ## 0.14.1 – Unreleased

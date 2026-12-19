@@ -942,7 +942,7 @@ fn driver_combo(
     exclude: &[Option<i32>],
     width: f32,
 ) {
-    let text = value.and_then(|rn| labels.get(&rn).cloned()).unwrap_or_else(|| "– select –".into());
+    let text = value.map(|rn| labels.get(&rn).cloned().unwrap_or_else(|| format!("#{rn}"))).unwrap_or_else(|| "– select –".into());
     egui::ComboBox::from_id_salt(id)
         .width(width)
         .truncate()
@@ -1168,7 +1168,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt(self.tab as u8).auto_shrink([false, false]).show(ui, |ui| {
                     egui::Frame::new()
                         .inner_margin(egui::Margin { left: 20, right: 20, top: 18, bottom: 24 })
                         .show(ui, |ui| {
@@ -1366,6 +1366,11 @@ fn guideline_ui(ui: &mut egui::Ui) {
 impl App {
     fn record_ui(&mut self, ui: &mut egui::Ui, acc: &AccState) {
         let running = self.job.as_ref().map(|j| j.progress.lock_ok().running).unwrap_or(false);
+
+        if !running && self.cfg.record_mode == RecordMode::Multi && !self.markers.is_empty() {
+            let times = self.markers.iter().map(|t| fmt_time(*t)).collect::<Vec<_>>().join(", ");
+            theme::note(ui, ACCENT, format!("Review markers · {times} · Check drivers and cameras, then choose Start recording."));
+        }
 
         // -------------------------------------------------------- 1 Driver list
         theme::section(ui, "1", "Driver list", |ui| {
