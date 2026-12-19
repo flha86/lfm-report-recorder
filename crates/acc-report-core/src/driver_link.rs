@@ -1,5 +1,8 @@
 //! Keep identity for the report separate from the car used by ACC.
-use crate::{full_name, incidents::Race, lfm::LfmSession};
+use crate::{
+    incidents::Race,
+    lfm::{LfmSession, full_name},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

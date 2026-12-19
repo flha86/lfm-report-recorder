@@ -4,7 +4,13 @@ version = "0.15.4"
 edition = "2024"
 license = "MIT"
 
+[workspace]
+members = ["crates/acc-report-core"]
+default-members = [".", "crates/acc-report-core"]
+resolver = "3"
+
 [dependencies]
+acc-report-core = { path = "crates/acc-report-core" }
 base64 = "0.22"
 dirs = "5"
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }

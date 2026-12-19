@@ -4,6 +4,8 @@ Windows tool that automatically records report videos for **Low Fuel Motorsport*
 It controls the ACC replay (time, car, camera, standings) and the recording in OBS. At the end there is **one finished video** in the recording folder.
 
 Current version and changes: see [CHANGELOG.md](CHANGELOG.md) or the **Changelog** tab in the app.
+[Integration roadmap for the ACC/AC EVO Overlay Suite (German)](docs/suite-integration.md)
+
 
 Official rules: [LFM ACC reporting guideline (PDF)](https://drive.google.com/file/d/13kz8WVGOGjbKvZv7in6232_IgYrWa41U/view) · [LFM FAQ on reports](https://lowfuelmotorsport.com/faq?tab=faq). The **Guideline** tab in the app links to both.
 
