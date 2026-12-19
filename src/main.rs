@@ -2092,7 +2092,7 @@ impl App {
         // -------------------------------------------------------- Sequence
         theme::section(ui, "", "Sequence & standings", |ui| {
             egui::Grid::new("ablauf").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                theme::field_label(ui, "Pre-roll per view (+5 s for saved replay bar)");
+                theme::field_label(ui, "Pre-roll before each view");
                 ui.add(egui::DragValue::new(&mut self.cfg.preroll_s).range(1.0..=10.0).speed(0.1).suffix(" s"));
                 ui.end_row();
                 theme::field_label(ui, "Standings (TAB) before the first view");

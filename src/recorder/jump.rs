@@ -155,7 +155,8 @@ pub(super) fn preroll(
     c: &AtomicBool,
 ) -> Result<f32, String> {
     let mut last = 0.;
-    for extra in [1500., 5000.] {
+    // Only a failed setup gets a second interval of lead-in.
+    for extra in [0., plan.preroll_s * 1000.] {
         let seek = (target - extra).max(0.);
         last = seek_bar(
             acc,

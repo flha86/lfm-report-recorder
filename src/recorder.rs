@@ -815,10 +815,8 @@ fn wait_with_recovery(
     }
 }
 
-const SAVED_BUFFER_MS: f32 = 5000.;
-
-fn buffered_start(base: f32) -> f32 {
-    (base - SAVED_BUFFER_MS).max(0.)
+fn preroll_start(capture_ms: f32, seconds: f32) -> f32 {
+    (capture_ms - seconds * 1000.).max(0.)
 }
 
 // The saved replay remaining-time feed can advance in whole seconds even
@@ -1017,12 +1015,12 @@ fn run(
                             fmt_time(replay_from)
                         ));
                     }
-                    let replay_from = buffered_start(replay_from);
-                    log(format!("  Saved replay · extra 5 s buffer · pre-roll target {}", fmt_time(replay_from)));
                     if plan.speed_steps == 0 && !view.f7 {
                         // Use the verified preview seek. It already resumes playback.
                         let (capture, _) = capture_window(start_ms, tab_lead_ms, true);
-                        let actual = jump::preroll(acc, replay_from, capture, plan, c)?;
+                        let target = preroll_start(capture, plan.preroll_s);
+                        log(format!("  Pre-roll {:.1} s · target {}", plan.preroll_s, fmt_time(target)));
+                        let actual = jump::preroll(acc, target, capture, plan, c)?;
                         log(format!("  Pre-roll reached {} · capture scheduled for {}", fmt_time(actual), fmt_time(capture)));
                     } else {
                         if acc.snapshot().realtime.current_time_ms() > replay_from + 1000.0 {
@@ -1124,7 +1122,7 @@ fn run(
                         acc.change_focus(None, Some(nav))?;
                         sleep_cancellable(Duration::from_millis(300), c)?;
                     }
-                    jump::preroll(acc, buffered_start(buffered_start(replay_from)), capture, plan, c)?;
+                    jump::preroll(acc, preroll_start(capture, 2. * plan.preroll_s), capture, plan, c)?;
                     keys::click_free_area(plan.free_click_y);
                     sleep_cancellable(Duration::from_millis(300), c)?;
                     if cam.is_some() {
@@ -1715,9 +1713,10 @@ mod sim {
 #[test]
 fn saved_replay_whole_second_capture() {
     // 04:35.1 clip with two seconds of standings, then a second camera.
-    assert_eq!(buffered_start(271100.), 266100.);
-    assert_eq!(buffered_start(273100.), 268100.);
-    assert_eq!(buffered_start(3100.), 0.);
+    let (capture, _) = capture_window(275100., 2000., true);
+    assert_eq!(preroll_start(capture, 7.), 266000.);
+    assert_eq!(preroll_start(capture, 2.), 271000.);
+    assert_eq!(preroll_start(3100., 7.), 0.);
     assert_eq!(capture_window(275100., 2000., true), (273000., 275000.));
     assert_eq!(capture_window(275100., 0., true), (275000., 275000.));
     assert_eq!(capture_window(275100., 2000., false), (273100., 275100.));

@@ -221,7 +221,7 @@ impl Default for Config {
             obs_password: String::new(),
             before_s: 10.0,
             after_s: 10.0,
-            preroll_s: 3.0,
+            preroll_s: 7.0,
             my_steam_id: String::new(),
             last_race_id: String::new(),
             last_split: 1,
@@ -322,6 +322,14 @@ pub fn save_history(h: &[ReportEntry]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preroll_defaults_and_saved_settings() {
+        let missing: Config = serde_json::from_str("{}").unwrap();
+        let saved: Config = serde_json::from_str(r#"{"preroll_s":2.0}"#).unwrap();
+        assert_eq!(missing.preroll_s, 7.0);
+        assert_eq!(saved.preroll_s, 2.0);
+    }
 
     #[test]
     fn broken_file_is_backed_up_and_atomic_write_works() {
