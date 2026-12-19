@@ -327,3 +327,21 @@ fn lfm_weekend() {
         assert!(!race.items.is_empty());
     }
 }
+
+#[test]
+#[ignore = "Set ACC_PAUL_DIR to the private Paul Ricard qualifying replay directory"]
+fn paul_ricard_qualifying() {
+    let dir = PathBuf::from(std::env::var("ACC_PAUL_DIR").unwrap());
+    let clock = Clock {
+        track: normalize("Paul Ricard"),
+        total: 1007.90,
+    };
+    let path = locate(&clock, vec![dir]).unwrap();
+    let race = crate::scan::read(path.to_str().unwrap()).unwrap();
+    assert!(
+        race.title
+            .starts_with("LFM 336776 · Split 1 · Qualifying · ")
+    );
+    assert_eq!(race.names.len(), 32);
+    assert_eq!(race.car_ids.len(), 32);
+}

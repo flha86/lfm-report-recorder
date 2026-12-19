@@ -2,6 +2,10 @@
 
 Version scheme x.y.z: major extensions or design changes increase x, small feature changes y, bug fixes z.
 
+## 0.15.5 – Unreleased
+- Refresh ACC track information during replay playback and discard stale scans when switching sessions or tracks.
+- Support the ACC v25 header layout found in Paul Ricard LFM qualifying.
+
 ## 0.15.4 – Unreleased
 - Show a brief hands-off reminder over ACC during recording setup. The existing overlay setting controls it.
 

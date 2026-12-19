@@ -27,7 +27,9 @@ pub struct Manager {
     observed: Option<(Clock, Instant)>,
     attempted: bool,
     suggestions: Vec<(PathBuf, f64)>,
-    track_requested: bool,
+    track_requested: Option<Instant>,
+    replay_key: Option<(u16, u16, u8)>,
+    retry_requested: bool,
     loaded: Option<String>,
     pending_duration: Option<f32>,
     detection: String,
@@ -129,8 +131,7 @@ impl Manager {
                     m.begin_scan(Some(PathBuf::from(m.path.trim().trim_matches('"'))), None);
                 }
                 if enabled && acc.realtime.replay_playing && ui.button("Detect again").clicked() {
-                    m.track_requested = false;
-                    m.attempted = false;
+                    m.retry_requested = true;
                 }
             });
         }
@@ -200,6 +201,26 @@ impl Manager {
             let _ = tx.send(result);
         });
     }
+    pub fn reset_replay(&mut self) {
+        self.observed = None;
+        self.track_requested = None;
+        self.attempted = false;
+        self.loaded = None;
+        self.pending_duration = None;
+        self.detection.clear();
+        self.suggestions.clear();
+        self.path.clear();
+        // Drop the receiver so results from the previous session cannot bind later.
+        self.scan = None;
+        self.selected.clear();
+        self.notice.clear();
+    }
+
+    fn refresh_due(&self, now: Instant) -> bool {
+        self.track_requested
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(2))
+    }
+
     fn replay_poll(&mut self, clock: Option<Clock>) {
         let changed = match (&self.observed, &clock) {
             (Some((a, _)), Some(b)) => !a.same_track(b) || (self.loaded.is_some() && !a.same(b)),
@@ -207,6 +228,9 @@ impl Manager {
             _ => true,
         };
         if changed {
+            if self.observed.is_some() {
+                self.reset_replay();
+            }
             self.observed = clock.clone().map(|c| (c, Instant::now()));
             self.attempted = false;
             self.loaded = None;
@@ -592,6 +616,7 @@ impl App {
         let m = &mut self.manager;
         let pressed = m.f8.as_ref().is_some_and(|rx| rx.try_iter().count() > 0);
         let Some(client) = &self.acc else {
+            m.replay_key = None;
             m.replay_poll(None);
             m.active = None;
             return;
@@ -612,18 +637,25 @@ impl App {
                 .is_some_and(|j| j.progress.lock_ok().running)
             && m.delete.is_none()
         {
-            let clock = {
-                let st = client.state.lock_ok();
-                if fresh(&st) {
-                    Clock::from_acc(&st)
-                } else {
-                    None
+            let (clock, playing) = {
+                let mut st = client.state.lock_ok();
+                let playing = fresh(&st) && st.realtime.replay_playing;
+                let next = playing.then_some(st.session_key);
+                if m.retry_requested || (m.replay_key.is_some() && m.replay_key != next) {
+                    m.reset_replay();
+                    st.realtime.file_duration_ms = None;
+                    m.retry_requested = false;
                 }
+                m.replay_key = next;
+                (if playing { Clock::from_acc(&st) } else { None }, playing)
             };
-            if !live && !m.track_requested && client.state.lock_ok().realtime.replay_playing {
-                m.track_requested = client.request_track_data().is_ok();
-            } else if live {
-                m.track_requested = false;
+            // ACC can switch saved files without disconnecting or leaving replay mode.
+            let now = Instant::now();
+            if playing && m.refresh_due(now) {
+                m.track_requested = Some(now);
+                let _ = client.request_track_data();
+            } else if !playing {
+                m.track_requested = None;
             }
             m.replay_poll(clock);
             let mut state = client.state.lock_ok();
@@ -1436,4 +1468,36 @@ fn record_row_reviews_both_orders_without_starting_obs() {
             Some((969, 111, 969, vec![374000.], false))
         );
     }
+}
+
+#[test]
+fn replay_refresh_discards_previous_track_and_pending_results() {
+    let mut m = Manager::default();
+    let mut state = AccState::default();
+    state.realtime.replay_playing = true;
+    state.track_name = "Red Bull Ring".into();
+    state.realtime.replay_remaining_ms = 423874.;
+    m.replay_poll(Clock::from_acc(&state));
+    let now = Instant::now();
+    m.track_requested = Some(now);
+    assert!(!m.refresh_due(now));
+    assert!(m.refresh_due(now + Duration::from_secs(2)));
+    m.loaded = Some("old".into());
+    m.path = "old.rpy".into();
+    m.selected.push(3);
+    m.attempted = true;
+    m.suggestions.push(("old.rpy".into(), 423.874));
+    let (tx, rx) = channel();
+    m.scan = Some(Pending {
+        rx,
+        suggestions: channel().1,
+        clock: None,
+    });
+    state.track_name = "Paul Ricard".into();
+    state.realtime.replay_remaining_ms = 1007900.;
+    m.replay_poll(Clock::from_acc(&state));
+    assert!(tx.send(Err("late".into())).is_err());
+    assert!(m.loaded.is_none() && !m.attempted && m.path.is_empty());
+    assert!(m.suggestions.is_empty() && m.selected.is_empty());
+    assert!(m.observed.unwrap().0.description().contains("paulricard"));
 }

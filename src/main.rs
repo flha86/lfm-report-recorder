@@ -261,6 +261,7 @@ impl App {
     }
 
     fn connect_acc(&mut self) {
+        self.manager.reset_replay();
         if let Some(old) = self.acc.take() {
             old.disconnect();
         }
