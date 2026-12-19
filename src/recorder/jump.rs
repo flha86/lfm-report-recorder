@@ -141,7 +141,69 @@ fn settled(acc: &AccClient, before: f32, c: &AtomicBool) -> Result<f32, String> 
     }
 }
 
+// A preview must hit the requested timestamp. Recording can spend part
+// of its lead-in on navigation as long as camera setup still fits.
+fn setup_fits(actual: f32, clip_start: f32) -> bool {
+    actual + 700. <= clip_start || (clip_start < 700. && actual <= clip_start + TOLERANCE)
+}
+
+pub(super) fn preroll(
+    acc: &AccClient,
+    target: f32,
+    clip_start: f32,
+    plan: &Plan,
+    c: &AtomicBool,
+) -> Result<f32, String> {
+    let mut last = 0.;
+    for extra in [1500., 5000.] {
+        let seek = (target - extra).max(0.);
+        last = seek_bar(
+            acc,
+            seek,
+            &plan.key_play_pause,
+            plan.bar_gap_ms,
+            plan.free_click_y,
+            c,
+        )?;
+        if setup_fits(last, clip_start) {
+            return Ok(last);
+        }
+        if seek == 0. {
+            break;
+        }
+    }
+    Err(format!(
+        "Not enough camera setup time at {} before clip {}",
+        fmt_time(last),
+        fmt_time(clip_start)
+    ))
+}
+
+pub(super) fn verify_start(actual: f32, target: f32) -> Result<(), String> {
+    if actual > target + TOLERANCE {
+        return Err(format!(
+            "Overshot {} at {}",
+            fmt_time(target),
+            fmt_time(actual)
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn via_bar(
+    acc: &AccClient,
+    target: f32,
+    key: &crate::keys::KeyCombo,
+    gap: u64,
+    y: f32,
+    c: &AtomicBool,
+) -> Result<f32, String> {
+    let actual = seek_bar(acc, target, key, gap, y, c)?;
+    verify_start(actual, target)?;
+    Ok(actual)
+}
+
+fn seek_bar(
     acc: &AccClient,
     target: f32,
     key: &crate::keys::KeyCombo,
@@ -184,19 +246,15 @@ pub(super) fn via_bar(
     if key.is_empty() && !bar::goto(bar::PAUSE, gap, y) {
         return Err("Cannot select Play/Pause".into());
     }
-    toggle()?;
+    // ACC can already be advancing after a bar step. Do not pause it again.
+    if position(&acc.snapshot())? <= at + 15. {
+        toggle()?;
+    }
     let started = Instant::now();
     loop {
         guard(c)?;
         let cur = position(&acc.snapshot())?;
         if cur > at + 15. && cur >= target - 100. {
-            if cur > target + TOLERANCE {
-                return Err(format!(
-                    "Overshot {} at {}",
-                    fmt_time(target),
-                    fmt_time(cur)
-                ));
-            }
             return Ok(cur);
         }
         if started.elapsed() > Duration::from_secs(12)
@@ -424,4 +482,15 @@ fn focus_matches_acc_index_variants_but_never_unknown() {
     assert!(focused(1, 1001));
     assert!(!focused(-1, 999));
     assert!(!focused(19, 20));
+}
+
+#[test]
+fn second_view_can_use_remaining_preroll() {
+    // 02:26.8 incident, five seconds before, two seconds pre-roll.
+    let start = 146800. - 5000.;
+    assert!(verify_start(141000., 139800.).is_err());
+    assert!(setup_fits(141000., start));
+    assert!(!setup_fits(141600., start));
+    assert!(verify_start(141900., start).is_ok());
+    assert!(verify_start(142500., start).is_err());
 }

@@ -2,6 +2,9 @@
 
 Version scheme x.y.z: major extensions or design changes increase x, small feature changes y, bug fixes z.
 
+## 0.15.2 – Unreleased
+- Allow navigation to use part of the recording pre-roll, retry early when camera setup needs more time and check the actual capture start before starting or resuming OBS.
+
 ## 0.15.1 – Unreleased
 - Bring ACC forward for incident focus requests, including the currently selected car.
 - Seek normal saved replay clips with the verified preview controls. Monitor playback and recover once from a pause during a normal clip. Stop incomplete recordings if playback cannot continue.
