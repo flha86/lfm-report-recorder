@@ -371,3 +371,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+pub fn load_incidents() -> crate::incidents::Archive {
+    load_json(path().map(|p| p.with_file_name("incidents.json")))
+}
+
+pub fn save_incidents(data: &crate::incidents::Archive) {
+    save_json(path().map(|p| p.with_file_name("incidents.json")), data)
+}

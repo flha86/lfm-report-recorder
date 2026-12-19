@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 
 mod acc;
+mod incidents;
+mod incident_ui;
 mod config;
 mod hotkey;
 mod keys;
@@ -62,6 +64,7 @@ fn main() -> eframe::Result<()> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
+    Incidents,
     Record,
     Settings,
     Guideline,
@@ -75,6 +78,7 @@ enum Role {
 }
 
 struct App {
+    manager: incident_ui::Manager,
     cfg: Config,
     acc: Option<Arc<AccClient>>,
     acc_info: String,
@@ -146,6 +150,7 @@ impl App {
         );
         let cfg = Config::load();
         let mut app = App {
+            manager: incident_ui::Manager::load(),
             race_id_input: cfg.last_race_id.clone(),
             split: cfg.last_split.max(1),
             cfg,
@@ -356,6 +361,7 @@ impl App {
     }
 
     fn poll(&mut self) {
+        self.poll_incidents();
         if let Some(rx) = &self.lfm_rx {
             if let Ok(res) = rx.try_recv() {
                 self.lfm_rx = None;
@@ -1049,6 +1055,7 @@ impl eframe::App for App {
                     ui.add_space(24.0);
                     ui.spacing_mut().item_spacing.x = 22.0;
                     tab_button(ui, &mut self.tab, Tab::Record, "RECORD");
+                    tab_button(ui, &mut self.tab, Tab::Incidents, "INCIDENTS");
                     tab_button(ui, &mut self.tab, Tab::Settings, "SETTINGS");
                     tab_button(ui, &mut self.tab, Tab::Guideline, "GUIDELINE");
                     tab_button(ui, &mut self.tab, Tab::Changelog, "CHANGELOG");
@@ -1122,6 +1129,7 @@ impl eframe::App for App {
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 14.0;
                             match self.tab {
+                                Tab::Incidents => self.incidents_ui(ui, &acc),
                                 Tab::Record => self.record_ui(ui, &acc),
                                 Tab::Settings => self.settings_ui(ui, &acc),
                                 Tab::Guideline => guideline_ui(ui),

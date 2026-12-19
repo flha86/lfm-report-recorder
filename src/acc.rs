@@ -69,6 +69,8 @@ impl Realtime {
 #[derive(Clone, Debug, Default)]
 pub struct AccState {
     pub connected: bool,
+    pub session_key: (u16,u16,u8),
+    pub incidents: Vec<crate::incidents::Signal>,
     pub connection_id: i32,
     pub readonly: bool,
     pub error: Option<String>,
@@ -451,6 +453,7 @@ pub fn handle_packet(data: &[u8], st: &mut AccState) -> Result<bool, String> {
             } else {
                 (0.0, 0.0)
             };
+            st.session_key = (_event_index,_session_index,_session_type);
             st.realtime = Realtime {
                 session_time_ms: session_time,
                 focused_car_index: focused,
@@ -540,7 +543,22 @@ pub fn handle_packet(data: &[u8], st: &mut AccState) -> Result<bool, String> {
                 Some(c) => c.drivers.len() != driver_count as usize,
             };
         }
-        _ => {} // Broadcasting events are not needed
+        7 => {
+            // SDK v4 BROADCASTING_EVENT, Accident. Only one car ID is guaranteed.
+            if r.u8()? == 2 {
+                let message = r.string()?;
+                let time = r.i32()?;
+                let car = r.i32()?;
+                if time >= 0 && !st.realtime.replay_playing && st.incidents.len() < 512 {
+                    let number = u16::try_from(car).ok().and_then(|id| st.cars.get(&id))
+                        .map(|c| c.race_number).filter(|n| *n > 0);
+                    st.incidents.push(crate::incidents::Signal {
+                        key: st.session_key, ms: time, car, number, message,
+                    });
+                }
+            }
+        }
+        _ => {}
     }
     Ok(need_entry_list)
 }
@@ -627,6 +645,23 @@ mod tests {
 
     fn s(b: &mut Vec<u8>, x: &str) {
         write_string(b, x)
+    }
+
+    #[test]
+    fn accident_packet_is_live_only() {
+        let mut st = AccState::default();
+        st.cars.insert(4, AccCar { race_number: 86, ..Default::default() });
+        let mut packet = vec![7, 2];
+        s(&mut packet, "Check incident");
+        packet.extend(12000i32.to_le_bytes());
+        assert!(handle_packet(&packet, &mut st).is_err());
+        packet.extend(4i32.to_le_bytes());
+        handle_packet(&packet, &mut st).unwrap();
+        st.realtime.replay_playing = true;
+        handle_packet(&packet, &mut st).unwrap();
+        assert_eq!(st.incidents.len(), 1);
+        assert_eq!(st.incidents[0].number, Some(86));
+        assert_eq!(st.incidents[0].ms, 12000);
     }
 
     #[test]

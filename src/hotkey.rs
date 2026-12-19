@@ -5,9 +5,13 @@ use std::sync::mpsc::{Receiver, channel};
 /// Starts a background thread that registers F9 system-wide. Each press arrives as a
 /// message in the receiver; `on_press` is called as well (e.g. to repaint the UI).
 pub fn spawn_f9(on_press: impl Fn() + Send + 'static) -> (Receiver<()>, Result<(), String>) {
+    spawn_key(0x78, on_press)
+}
+
+pub fn spawn_key(key: u32, on_press: impl Fn() + Send + 'static) -> (Receiver<()>, Result<(), String>) {
     let (tx, rx) = channel();
     let (ok_tx, ok_rx) = channel();
-    std::thread::spawn(move || imp::run(tx, ok_tx, on_press));
+    std::thread::spawn(move || imp::run(key, tx, ok_tx, on_press));
     let status = ok_rx
         .recv_timeout(std::time::Duration::from_secs(2))
         .unwrap_or_else(|_| Err("Hotkey thread is not responding".into()));
@@ -25,13 +29,13 @@ mod imp {
             PlaySoundW(wav.as_ptr() as *const u16, std::ptr::null_mut(), SND_MEMORY | SND_SYNC | SND_NODEFAULT);
         }
     }
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, VK_F9};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
 
-    pub fn run(tx: Sender<()>, ok: Sender<Result<(), String>>, on_press: impl Fn()) {
+    pub fn run(key: u32, tx: Sender<()>, ok: Sender<Result<(), String>>, on_press: impl Fn()) {
         unsafe {
-            if RegisterHotKey(std::ptr::null_mut(), 1, MOD_NOREPEAT, VK_F9 as u32) == 0 {
-                let _ = ok.send(Err("F9 is already taken by another program".into()));
+            if RegisterHotKey(std::ptr::null_mut(), 1, MOD_NOREPEAT, key) == 0 {
+                let _ = ok.send(Err(format!("F{} is already taken by another program", key - 0x70 + 1)));
                 return;
             }
             let _ = ok.send(Ok(()));
@@ -52,7 +56,7 @@ mod imp {
 mod imp {
     use std::sync::mpsc::Sender;
     pub fn play_wav(_wav: &[u8]) {}
-    pub fn run(_tx: Sender<()>, ok: Sender<Result<(), String>>, _on_press: impl Fn()) {
+    pub fn run(_key: u32, _tx: Sender<()>, ok: Sender<Result<(), String>>, _on_press: impl Fn()) {
         let _ = ok.send(Err("Global hotkeys only work on Windows".into()));
     }
 }
