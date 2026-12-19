@@ -1003,6 +1003,7 @@ fn run(
             } else {
                 seek_replay(acc, replay_from, duration, car_for_replay, cam.unwrap_or(("", "")), seek_base, c)?
             };
+            let mut paused_start = None;
             match base {
                 Some(b) => {
                     if seek_base.is_none() && b == SeekBase::Session {
@@ -1025,11 +1026,18 @@ fn run(
                         ));
                     }
                     if plan.speed_steps == 0 && !view.f7 {
-                        // Use the verified preview seek. It already resumes playback.
+                        // At the beginning, configure the camera before playback advances.
                         let (capture, _) = capture_window(start_ms, tab_lead_ms, true);
                         let target = preroll_start(capture, plan.preroll_s);
                         log(format!("  Pre-roll {:.1} s · target {}", plan.preroll_s, fmt_time(target)));
-                        let actual = jump::preroll(acc, target, capture, plan, c)?;
+                        let actual = if jump::setup_paused(capture) {
+                            let at = jump::prepare_start(acc, plan, c)?;
+                            paused_start = Some(at);
+                            log("  Replay start · setting up camera while paused".into());
+                            at
+                        } else {
+                            jump::preroll(acc, target, capture, plan, c)?
+                        };
                         log(format!("  Pre-roll reached {} · capture scheduled for {}", fmt_time(actual), fmt_time(capture)));
                     } else {
                         if acc.snapshot().realtime.current_time_ms() > replay_from + 1000.0 {
@@ -1126,6 +1134,9 @@ fn run(
                 Ok(acc.snapshot().realtime.current_time_ms())
             };
             if saved {
+                if let Some(at) = paused_start {
+                    jump::resume_start(acc, at, plan, c)?;
+                }
                 // Retry only before OBS starts/resumes, so no duplicate material is recorded.
                 let actual = await_capture(capture, wait, |late| {
                     check_cancel(c)?;
@@ -1134,12 +1145,20 @@ fn run(
                         acc.change_focus(None, Some(nav))?;
                         sleep_cancellable(Duration::from_millis(300), c)?;
                     }
-                    jump::preroll(acc, preroll_start(capture, 2. * plan.preroll_s), capture, plan, c)?;
+                    let paused = if jump::setup_paused(capture) {
+                        Some(jump::prepare_start(acc, plan, c)?)
+                    } else {
+                        jump::preroll(acc, preroll_start(capture, 2. * plan.preroll_s), capture, plan, c)?;
+                        None
+                    };
                     keys::click_free_area(plan.free_click_y);
                     sleep_cancellable(Duration::from_millis(300), c)?;
                     if cam.is_some() {
                         acc.change_focus(None, cam)?;
                         sleep_cancellable(Duration::from_millis(200), c)?;
+                    }
+                    if let Some(at) = paused {
+                        jump::resume_start(acc, at, plan, c)?;
                     }
                     Ok(())
                 })?;
@@ -1770,4 +1789,21 @@ fn start_notice_only_during_initial_recording_setup() {
     p.running = true;
     p.start_notice = None;
     assert!(!p.show_start_notice(now));
+}
+
+#[test]
+fn early_saved_clip_sets_up_before_first_tick() {
+    for (start, tab, expected, paused) in [
+        (3200., 2000., 1000., true),
+        (3200., 0., 3000., false),
+        (0., 2000., 0., true),
+        (0., 0., 0., true),
+        (4000., 2000., 2000., false),
+    ] {
+        let (capture, _) = capture_window(start, tab, true);
+        assert_eq!(capture, expected);
+        assert_eq!(jump::setup_paused(capture), paused);
+        assert!(await_capture(capture, || Ok(expected), |_| panic!()).is_ok());
+        assert!(jump::verify_start(expected + 1000., capture).is_err());
+    }
 }

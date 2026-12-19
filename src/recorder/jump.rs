@@ -204,7 +204,44 @@ pub(super) fn via_bar(
     Ok(actual)
 }
 
-fn seek_bar(
+// A saved replay can report its first movement at 1 s. Reserve that
+// tick and the normal 700 ms camera setup before resuming the clock.
+pub(super) fn setup_paused(capture: f32) -> bool {
+    capture < 1700.
+}
+
+pub(super) fn prepare_start(acc: &AccClient, plan: &Plan, c: &AtomicBool) -> Result<f32, String> {
+    let at = seek_paused(
+        acc,
+        0.,
+        &plan.key_play_pause,
+        plan.bar_gap_ms,
+        plan.free_click_y,
+        c,
+    )?;
+    verify_start(at, 0.)?;
+    Ok(at)
+}
+
+pub(super) fn resume_start(
+    acc: &AccClient,
+    at: f32,
+    plan: &Plan,
+    c: &AtomicBool,
+) -> Result<(), String> {
+    resume_bar(
+        acc,
+        at,
+        &plan.key_play_pause,
+        plan.bar_gap_ms,
+        plan.free_click_y,
+        c,
+    )?;
+    keys::click_free_area(plan.free_click_y);
+    Ok(())
+}
+
+fn seek_paused(
     acc: &AccClient,
     target: f32,
     key: &crate::keys::KeyCombo,
@@ -234,6 +271,18 @@ fn seek_bar(
         settled(acc, before, c)
     })?;
     guard(c)?;
+    Ok(at)
+}
+
+fn resume_bar(
+    acc: &AccClient,
+    at: f32,
+    key: &crate::keys::KeyCombo,
+    gap: u64,
+    y: f32,
+    c: &AtomicBool,
+) -> Result<(), String> {
+    guard(c)?;
     // Resume from the preceding five-second step and verify playback crosses the target.
     let toggle = || -> Result<(), String> {
         guard(c)?;
@@ -251,6 +300,19 @@ fn seek_bar(
     if position(&acc.snapshot())? <= at + 15. {
         toggle()?;
     }
+    Ok(())
+}
+
+fn seek_bar(
+    acc: &AccClient,
+    target: f32,
+    key: &crate::keys::KeyCombo,
+    gap: u64,
+    y: f32,
+    c: &AtomicBool,
+) -> Result<f32, String> {
+    let at = seek_paused(acc, target, key, gap, y, c)?;
+    resume_bar(acc, at, key, gap, y, c)?;
     let started = Instant::now();
     loop {
         guard(c)?;
