@@ -59,9 +59,9 @@ fn parse(d: &[u8]) -> Option<Race> {
     let head = d.get(..d.len().min(1024 * 1024))?;
     // ACC v25 stores a length-prefixed server name before the tables.
     let server_name = string(head, &mut 50)?;
-    // ACC v25 has two observed header layouts. Validate the table prefix
-    // and vehicle count before accepting either offset.
-    let (base, count) = [152, 176].into_iter().find_map(|offset| {
+    // ACC v25 has multiple observed header layouts. Validate the table prefix
+    // and vehicle count before accepting an offset.
+    let (base, count) = [152, 176, 192].into_iter().find_map(|offset| {
         let p = offset + server_name.len();
         let count = u16::from_le_bytes(head.get(p + 4..p + 6)?.try_into().ok()?) as usize;
         (number(head, p) == Some(123) && (2..=80).contains(&count)).then_some((p, count))
