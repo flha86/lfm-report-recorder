@@ -138,7 +138,7 @@ Stored in `%APPDATA%\LFM Report Recorder\config.json`, the report counter in `re
 | OBS WebSocket | connection, scene for reports, recording folder |
 | Files & hotkeys | automatic renaming (templates for file name and event folder), F9 on/off, sound and overlay on F9, clear report counter |
 | Drivers & cameras | Steam ID, cameras for Far Chase, cockpit and top view, F7 values (automatic or by hand) |
-| Sequence & standings | pre-roll, pauses between views, standings duration |
+| Sequence & standings | pre-roll (default 7 s, existing values retained), pauses between views, standings duration |
 | Replay control | mode (automatic / keyboard / API), key gap, tests |
 
 File name placeholders: `{race}`, `{split}`, `{event}`, `{track}`, `{date}`, `{reported}`, `{me}`, `{involved}`, `{mode}`, `{time}`. The German placeholder names of versions up to 0.10 (`{rennen}`, `{strecke}`, …) still work.
