@@ -988,7 +988,9 @@ fn run(
                     }
                     if plan.speed_steps == 0 && !view.f7 {
                         // Use the verified preview seek. It already resumes playback.
-                        jump::via_bar(acc, replay_from, &plan.key_play_pause, plan.bar_gap_ms, plan.free_click_y, c)?;
+                        let capture = (start_ms - tab_lead_ms).max(0.);
+                        let actual = jump::preroll(acc, replay_from, capture, plan, c)?;
+                        log(format!("  Pre-roll reached {} · capture scheduled for {}", fmt_time(actual), fmt_time(capture)));
                     } else {
                         if acc.snapshot().realtime.current_time_ms() > replay_from + 1000.0 {
                             // Rewind in the paused replay: otherwise it keeps playing (for a blue flag at
@@ -1074,6 +1076,9 @@ fn run(
                 // Standings section: recording starts the TAB duration before the clip
                 let tab_start = start_ms - tab_lead_ms;
                 wait_replay_time(acc, tab_start, Duration::from_secs_f32(plan.preroll_s + 6.0), c)?;
+                if use_sequence && plan.speed_steps == 0 && !view.f7 {
+                    jump::verify_start(acc.snapshot().realtime.current_time_ms(), tab_start.max(0.))?;
+                }
                 obs.start_record()?;
                 recording = true;
                 just_started = true;
@@ -1103,6 +1108,9 @@ fn run(
 
             wait_replay_time(acc, start_ms, Duration::from_secs_f32(plan.preroll_s + 6.0), c)?;
 
+            if !just_started && use_sequence && plan.speed_steps == 0 && !view.f7 {
+                jump::verify_start(acc.snapshot().realtime.current_time_ms(), start_ms)?;
+            }
             // Start or resume the recording
             if just_started {
                 // already running since the standings
