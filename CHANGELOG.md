@@ -2,6 +2,10 @@
 
 Version scheme x.y.z: major extensions or design changes increase x, small feature changes y, bug fixes z.
 
+## 0.15.3 – Unreleased
+- Add five seconds of navigation buffer per replay-bar view, bounded by the beginning of the file.
+- Start normal saved replay captures on the preceding whole second, including standings. Retry one late start before starting or resuming OBS. Keep the requested clip end.
+
 ## 0.15.2 – Unreleased
 - Allow navigation to use part of the recording pre-roll, retry early when camera setup needs more time and check the actual capture start before starting or resuming OBS.
 

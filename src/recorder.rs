@@ -815,6 +815,37 @@ fn wait_with_recovery(
     }
 }
 
+const SAVED_BUFFER_MS: f32 = 5000.;
+
+fn buffered_start(base: f32) -> f32 {
+    (base - SAVED_BUFFER_MS).max(0.)
+}
+
+// The saved replay remaining-time feed can advance in whole seconds even
+// with 100 ms UDP updates. Cover the requested interval from the earlier tick.
+fn capture_window(start_ms: f32, standings_ms: f32, saved: bool) -> (f32, f32) {
+    let capture = (start_ms - standings_ms).max(0.);
+    if !saved {
+        return (capture, start_ms);
+    }
+    let tick = (capture / 1000.).floor() * 1000.;
+    (tick, start_ms - (capture - tick))
+}
+
+fn await_capture(
+    target: f32,
+    mut wait: impl FnMut() -> Result<f32, String>,
+    mut retry: impl FnMut(f32) -> Result<(), String>,
+) -> Result<f32, String> {
+    let mut actual = wait()?;
+    if jump::verify_start(actual, target).is_err() {
+        retry(actual)?;
+        actual = wait()?;
+        jump::verify_start(actual, target)?;
+    }
+    Ok(actual)
+}
+
 fn run(
     plan: &Plan,
     acc: &AccClient,
@@ -986,9 +1017,11 @@ fn run(
                             fmt_time(replay_from)
                         ));
                     }
+                    let replay_from = buffered_start(replay_from);
+                    log(format!("  Saved replay · extra 5 s buffer · pre-roll target {}", fmt_time(replay_from)));
                     if plan.speed_steps == 0 && !view.f7 {
                         // Use the verified preview seek. It already resumes playback.
-                        let capture = (start_ms - tab_lead_ms).max(0.);
+                        let (capture, _) = capture_window(start_ms, tab_lead_ms, true);
                         let actual = jump::preroll(acc, replay_from, capture, plan, c)?;
                         log(format!("  Pre-roll reached {} · capture scheduled for {}", fmt_time(actual), fmt_time(capture)));
                     } else {
@@ -1071,21 +1104,48 @@ fn run(
                 }
             }
 
+            let saved = use_sequence && plan.speed_steps == 0 && !view.f7;
+            let (capture, view_start) = capture_window(start_ms, tab_lead_ms, saved);
+            let wait = || {
+                // Allow the extra lead-in and a second seek. The motion watchdog
+                // still fails promptly when the clock stops advancing.
+                let remaining = (capture - acc.snapshot().realtime.current_time_ms()).max(0.) / 1000.;
+                let timeout = Duration::from_secs_f32(plan.preroll_s.max(remaining) + 6.);
+                let threshold = if saved { (capture - 10.).max(0.) } else { capture };
+                wait_replay_time(acc, threshold, timeout, c)?;
+                Ok(acc.snapshot().realtime.current_time_ms())
+            };
+            if saved {
+                // Retry only before OBS starts/resumes, so no duplicate material is recorded.
+                let actual = await_capture(capture, wait, |late| {
+                    check_cancel(c)?;
+                    log(format!("  Missed {} at {}. Retrying this view once.", fmt_time(capture), fmt_time(late)));
+                    if has_nav {
+                        acc.change_focus(None, Some(nav))?;
+                        sleep_cancellable(Duration::from_millis(300), c)?;
+                    }
+                    jump::preroll(acc, buffered_start(buffered_start(replay_from)), capture, plan, c)?;
+                    keys::click_free_area(plan.free_click_y);
+                    sleep_cancellable(Duration::from_millis(300), c)?;
+                    if cam.is_some() {
+                        acc.change_focus(None, cam)?;
+                        sleep_cancellable(Duration::from_millis(200), c)?;
+                    }
+                    Ok(())
+                })?;
+                log(format!("  Capture ready at {} · requested clip {}", fmt_time(actual), fmt_time(start_ms)));
+            } else {
+                wait()?;
+            }
             let mut just_started = false;
             if tab_lead_ms > 0.0 {
-                // Standings section: recording starts the TAB duration before the clip
-                let tab_start = start_ms - tab_lead_ms;
-                wait_replay_time(acc, tab_start, Duration::from_secs_f32(plan.preroll_s + 6.0), c)?;
-                if use_sequence && plan.speed_steps == 0 && !view.f7 {
-                    jump::verify_start(acc.snapshot().realtime.current_time_ms(), tab_start.max(0.))?;
-                }
                 obs.start_record()?;
                 recording = true;
                 just_started = true;
                 log(format!("  {} – standings (TAB) for {:.1} s", if plan.dry_run { "DRY: start (no recording)" } else { "REC: OBS recording started" }, plan.standings_tab_s));
                 // Hide the replay bar with a click into the free picture area, otherwise TAB goes to the bar instead of the game
                 // (only needed if the bar was operated by keyboard)
-                if use_sequence || plan.use_bar {
+                if !saved && (use_sequence || plan.use_bar) {
                     if !keys::click_free_area(plan.free_click_y) {
                         log("  ⚠ ACC window not found for the click into the picture".into());
                     }
@@ -1097,7 +1157,7 @@ fn run(
                     keys::key_down(keys::SCAN_TAB);
                 }
                 // Evaluate the result only after releasing: on cancel TAB must not stay pressed
-                let shown = wait_replay_time(acc, start_ms, Duration::from_secs_f32(plan.standings_tab_s + 3.0), c);
+                let shown = wait_replay_time(acc, view_start, Duration::from_secs_f32(plan.standings_tab_s + 3.0), c);
                 if plan.standings_toggle {
                     keys::tap(keys::SCAN_TAB);
                 } else {
@@ -1106,11 +1166,6 @@ fn run(
                 shown?;
             }
 
-            wait_replay_time(acc, start_ms, Duration::from_secs_f32(plan.preroll_s + 6.0), c)?;
-
-            if !just_started && use_sequence && plan.speed_steps == 0 && !view.f7 {
-                jump::verify_start(acc.snapshot().realtime.current_time_ms(), start_ms)?;
-            }
             // Start or resume the recording
             if just_started {
                 // already running since the standings
@@ -1655,4 +1710,34 @@ mod sim {
         assert_eq!(std::fs::read(&out3).unwrap(), b"z");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn saved_replay_whole_second_capture() {
+    // 04:35.1 clip with two seconds of standings, then a second camera.
+    assert_eq!(buffered_start(271100.), 266100.);
+    assert_eq!(buffered_start(273100.), 268100.);
+    assert_eq!(buffered_start(3100.), 0.);
+    assert_eq!(capture_window(275100., 2000., true), (273000., 275000.));
+    assert_eq!(capture_window(275100., 0., true), (275000., 275000.));
+    assert_eq!(capture_window(275100., 2000., false), (273100., 275100.));
+    assert_eq!(capture_window(141800., 0., true), (141000., 141000.));
+    assert_eq!(capture_window(500., 2000., true), (0., 500.));
+    assert_eq!(capture_window(275000., 2000., true), (273000., 275000.));
+}
+
+#[test]
+fn retry_late_view_before_obs_only_once() {
+    let mut ticks = [274000., 273000.].into_iter();
+    let mut retries = 0;
+    let actual = await_capture(273000., || Ok(ticks.next().unwrap()), |late| {
+        assert_eq!(late, 274000.);
+        retries += 1;
+        Ok(())
+    }).unwrap();
+    assert_eq!((actual, retries), (273000., 1));
+    let mut retries = 0;
+    assert!(await_capture(273000., || Ok(274000.), |_| { retries+=1; Ok(()) }).is_err());
+    assert_eq!(retries, 1);
+    assert!(await_capture(273000., || Err("Cancelled".into()), |_| panic!()).is_err());
 }
