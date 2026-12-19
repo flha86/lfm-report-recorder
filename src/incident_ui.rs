@@ -146,7 +146,16 @@ impl Manager {
     fn begin_scan(&mut self, manual: Option<PathBuf>, clock: Option<Clock>) {
         let mut roots: Vec<_> = replay_files::standard().into_iter().collect();
         if !self.data.replay_folder.is_empty() {
-            roots.push(PathBuf::from(&self.data.replay_folder));
+            let folder = PathBuf::from(&self.data.replay_folder);
+            // Browsing Replay/Temp should also include saved replays in sibling folders.
+            let root = folder
+                .ancestors()
+                .find(|p| {
+                    p.file_name()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("Replay"))
+                })
+                .unwrap_or(&folder);
+            roots.push(root.to_path_buf());
         }
         let known: Vec<_> = self
             .data
@@ -282,6 +291,10 @@ impl Manager {
                         return;
                     }
                     self.loaded = Some(result.key);
+                    let by_time = automatic
+                        && clock
+                            .as_ref()
+                            .is_some_and(|c| !c.track_matches(&result.path));
                     self.pending_duration = Some(result.duration_ms);
                     self.detection = format!(
                         "{} · {} possible contacts",
@@ -292,6 +305,9 @@ impl Manager {
                             .to_string_lossy(),
                         self.data.races[self.race].items.len()
                     );
+                    if by_time {
+                        self.detection.push_str(" · Matched by duration. ACC reports a different track. Verify the file.");
+                    }
                     self.notice.clear();
                     config::save_incidents(&self.data);
                 }
