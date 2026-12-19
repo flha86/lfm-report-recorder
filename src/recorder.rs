@@ -1377,7 +1377,9 @@ mod sim {
         }
         let mut cfg = crate::config::Config::default();
         cfg.replay_mode = crate::config::ReplayMode::Api;
-        jump::preview(&acc, 374000, &cfg, &AtomicBool::new(false)).unwrap();
+        jump::preview(&acc, 374000, jump::Destination::LeadIn, &cfg, &AtomicBool::new(false)).unwrap();
+        assert!((acc.snapshot().realtime.current_time_ms() - 364000.).abs() < 1500.);
+        jump::preview(&acc, 374000, jump::Destination::LeadIn, &cfg, &AtomicBool::new(false)).unwrap();
         assert!((acc.snapshot().realtime.current_time_ms() - 364000.).abs() < 1500.);
         acc.disconnect();
     }

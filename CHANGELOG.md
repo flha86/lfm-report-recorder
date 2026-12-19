@@ -2,7 +2,11 @@
 
 Version scheme x.y.z: major extensions or design changes increase x, small feature changes y, bug fixes z.
 
-## 0.13.0 – Unreleased
+## 0.13.1 – Unreleased
+- Jump to the incident or ten seconds before it. Verify the replay clock and correct overshoot.
+- Refresh ACC track data on replay entry, show nearby files on failed detection and exclude highlights from automatic selection.
+
+## 0.13.0
 - Match LFM names by race number, correct individual entries or preview a one-number shift from a selected car onward.
 - Detect a saved ACC replay by track and duration, scan it automatically and reuse saved reviews.
 - Browse for replays with the Windows file picker. Keep race numbers and ACC IDs together for recording.

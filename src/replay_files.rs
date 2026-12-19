@@ -29,38 +29,69 @@ impl Clock {
     pub fn same(&self, b: &Self) -> bool {
         self.track == b.track && (self.total - b.total).abs() < 0.5
     }
-    fn matches(&self, path: &Path) -> bool {
+    pub fn description(&self) -> String {
+        format!("{} · {:.2} s", self.track, self.total)
+    }
+    fn track_matches(&self, path: &Path) -> bool {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             return false;
         };
         let name = stem.to_ascii_lowercase();
-        let name = name.strip_suffix("_mp").unwrap_or(&name);
-        if !normalize(name).ends_with(&self.track) {
-            return false;
-        }
-        let mut bytes = [0; 26];
-        if std::fs::File::open(path)
-            .and_then(|mut f| f.read_exact(&mut bytes))
-            .is_err()
-            || bytes[..2] != [25, 0]
-        {
-            return false;
-        }
-        let duration = f64::from_le_bytes(bytes[18..26].try_into().unwrap());
-        (self.total - duration).abs() <= 0.75
+        let stem =
+            name.trim_end_matches(|c: char| c == ')' || c.is_ascii_digit() || c == '(' || c == ' ');
+        [name.as_str(), stem]
+            .iter()
+            .any(|n| normalize(n.strip_suffix("_mp").unwrap_or(n)).ends_with(&self.track))
+    }
+    #[cfg(test)]
+    fn matches(&self, path: &Path) -> bool {
+        eligible(path)
+            && self.track_matches(path)
+            && duration(path).is_some_and(|s| (s - self.total).abs() <= 3.)
     }
 }
 fn normalize(name: &str) -> String {
-    name.chars()
+    let mut name: String = name
+        .chars()
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
-        .collect()
+        .collect();
+    if name.len() > 4
+        && name[name.len() - 4..]
+            .parse::<u16>()
+            .is_ok_and(|year| (2018..=2035).contains(&year))
+    {
+        name.truncate(name.len() - 4);
+    }
+    name
 }
-
-pub fn locate(clock: &Clock, roots: Vec<PathBuf>) -> Result<PathBuf, String> {
+fn eligible(p: &Path) -> bool {
+    p.extension().is_some_and(|s| s.eq_ignore_ascii_case("rpy"))
+        && p.file_name().is_some_and(|n| {
+            !n.to_string_lossy()
+                .to_ascii_lowercase()
+                .contains("highlights")
+        })
+}
+fn duration(path: &Path) -> Option<f64> {
+    let mut bytes = [0; 26];
+    std::fs::File::open(path)
+        .ok()?
+        .read_exact(&mut bytes)
+        .ok()?;
+    let t = f64::from_le_bytes(bytes[18..26].try_into().ok()?);
+    (bytes[..2] == [25, 0] && (1.0..86400.).contains(&t)).then_some(t)
+}
+#[derive(Debug)]
+pub struct SearchError {
+    pub message: String,
+    pub choices: Vec<(PathBuf, f64)>,
+}
+pub fn locate(clock: &Clock, roots: Vec<PathBuf>) -> Result<PathBuf, SearchError> {
     let mut dirs: Vec<_> = roots.into_iter().map(|p| (p, 0)).collect();
-    let mut found = None;
     let mut visited = std::collections::HashSet::new();
+    let mut choices = Vec::new();
+    let mut count = 0;
     while let Some((dir, depth)) = dirs.pop() {
         let Ok(root) = dir.canonicalize() else {
             continue;
@@ -78,24 +109,31 @@ pub fn locate(clock: &Clock, roots: Vec<PathBuf>) -> Result<PathBuf, String> {
                 dirs.push((p, depth + 1));
                 continue;
             }
-            if !ty.is_file()
-                || !p.extension().is_some_and(|s| s.eq_ignore_ascii_case("rpy"))
-                || !clock.matches(&p)
-            {
+            if !ty.is_file() || !eligible(&p) {
                 continue;
             }
-            if found.is_some() {
-                return Err("Multiple matching replays. Use Browse to choose one.".into());
+            count += 1;
+            if !clock.track_matches(&p) {
+                continue;
             }
-            found = Some(p);
+            if let Some(t) = duration(&p) {
+                choices.push((p, t));
+            }
         }
     }
-    found.ok_or_else(|| {
-        format!(
-            "No unique file for {} ({:.1} s). Use Browse or retry.",
-            clock.track, clock.total
-        )
-    })
+    let delta = |t: f64| (t - clock.total).abs();
+    choices.sort_by(|a, b| delta(a.1).total_cmp(&delta(b.1)));
+    let matches = choices.iter().take_while(|(_, t)| delta(*t) <= 3.).count();
+    if matches == 1 {
+        return Ok(choices.remove(0).0);
+    }
+    let message = format!(
+        "ACC {} · {count} full replay files · {} on track · {matches} within 3 s. Select manually or retry.",
+        clock.description(),
+        choices.len()
+    );
+    choices.truncate(6);
+    Err(SearchError { message, choices })
 }
 
 pub fn identity(p: &Path) -> Option<String> {
@@ -196,5 +234,69 @@ fn real_replay_headers() {
         let path = locate(&Clock::from_acc(&s).unwrap(), vec![dir.clone()]).unwrap();
         let race = crate::scan::read(path.to_str().unwrap()).unwrap();
         assert_eq!(race.car_ids[&number], index);
+    }
+}
+
+#[test]
+fn exclude_highlights_before_ranking() {
+    let root = std::env::temp_dir().join(format!("lfm-saved-replays-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let clock = Clock {
+        track: normalize("Red Bull Ring 2024"),
+        total: 426.0,
+    };
+    let mut bytes = [0; 26];
+    bytes[0] = 25;
+    let write = |name: &str, t: f64| {
+        let p = root.join(name);
+        let mut data = bytes;
+        data[18..26].copy_from_slice(&t.to_le_bytes());
+        std::fs::write(&p, data).unwrap();
+        p
+    };
+    let clip = write(
+        "ACC_261216-130302_R_lamborghini_huracan_gt3_evo2_red_bull_ring_highlights.rpy",
+        426.,
+    );
+    let renamed = write("HiGhLiGhTs_red_bull_ring_mp.RPY", 426.);
+    let other = write(
+        "ACC_261216-090707_O_lamborghini_huracan_gt3_evo2_red_bull_ring.rpy",
+        65.,
+    );
+    let err = locate(&clock, vec![root.clone()]).unwrap_err();
+    assert_eq!(err.choices, vec![(other.clone(), 65.)]);
+    let full = write(
+        "ACC_261216-130302_R_lamborghini_huracan_gt3_evo2_red_bull_ring.rpy",
+        423.874,
+    );
+    assert_eq!(locate(&clock, vec![root.clone()]).unwrap(), full);
+    for p in [full, clip, renamed, other] {
+        std::fs::remove_file(p).unwrap();
+    }
+    std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
+#[ignore = "Set ACC_LFM_DIR and ACC_LFM_ID for the private Misano fixtures"]
+fn lfm_weekend() {
+    let id = std::env::var("ACC_LFM_ID").unwrap();
+    let dir = PathBuf::from(std::env::var("ACC_LFM_DIR").unwrap());
+    for (phase, duration) in [("_Q_", 981388.), ("_R_", 4060814.)] {
+        let clock = Clock {
+            track: "misano".into(),
+            total: duration / 1000.,
+        };
+        let path = locate(&clock, vec![dir.clone()]).unwrap();
+        assert!(path.file_name().unwrap().to_string_lossy().contains(phase));
+        let race = crate::scan::read(path.to_str().unwrap()).unwrap();
+        let label = if phase == "_Q_" { "Qualifying" } else { "Race" };
+        assert!(
+            race.title
+                .starts_with(&format!("LFM {id} · Split 1 · {label} · "))
+        );
+        assert_eq!(race.names.len(), 33);
+        assert!((1..=33).all(|n| !race.names[&n].is_empty()));
+        assert_eq!(race.car_ids[&19], 1029);
+        assert!(!race.items.is_empty());
     }
 }
