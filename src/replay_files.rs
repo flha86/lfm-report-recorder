@@ -275,3 +275,28 @@ fn exclude_highlights_before_ranking() {
     }
     std::fs::remove_dir(root).unwrap();
 }
+
+#[test]
+#[ignore = "Set ACC_LFM_DIR and ACC_LFM_ID for the private Misano fixtures"]
+fn lfm_weekend() {
+    let id = std::env::var("ACC_LFM_ID").unwrap();
+    let dir = PathBuf::from(std::env::var("ACC_LFM_DIR").unwrap());
+    for (phase, duration) in [("_Q_", 981388.), ("_R_", 4060814.)] {
+        let clock = Clock {
+            track: "misano".into(),
+            total: duration / 1000.,
+        };
+        let path = locate(&clock, vec![dir.clone()]).unwrap();
+        assert!(path.file_name().unwrap().to_string_lossy().contains(phase));
+        let race = crate::scan::read(path.to_str().unwrap()).unwrap();
+        let label = if phase == "_Q_" { "Qualifying" } else { "Race" };
+        assert!(
+            race.title
+                .starts_with(&format!("LFM {id} · Split 1 · {label} · "))
+        );
+        assert_eq!(race.names.len(), 33);
+        assert!((1..=33).all(|n| !race.names[&n].is_empty()));
+        assert_eq!(race.car_ids[&19], 1029);
+        assert!(!race.items.is_empty());
+    }
+}

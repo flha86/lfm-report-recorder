@@ -59,17 +59,16 @@ fn parse(d: &[u8]) -> Option<Race> {
     let head = d.get(..d.len().min(1024 * 1024))?;
     // ACC v25 stores a length-prefixed server name before the tables.
     let server_name = string(head, &mut 50)?;
-    let base = 152 + server_name.len();
-    let count = u16::from_le_bytes(head.get(base + 4..base + 6)?.try_into().ok()?) as usize;
+    // ACC v25 has two observed header layouts. Validate the table prefix
+    // and vehicle count before accepting either offset.
+    let (base, count) = [152, 176].into_iter().find_map(|offset| {
+        let p = offset + server_name.len();
+        let count = u16::from_le_bytes(head.get(p + 4..p + 6)?.try_into().ok()?) as usize;
+        (number(head, p) == Some(123) && (2..=80).contains(&count)).then_some((p, count))
+    })?;
     let first_id = u16::from_le_bytes(head.get(base + 6..base + 8)?.try_into().ok()?);
     let id_bytes = |i: usize| first_id.checked_add(i as u16).map(u16::to_le_bytes);
-    if !(2..=80).contains(&count) {
-        return None;
-    }
     let marker = head.get(base..base + 8)?;
-    if marker[..4] != 123u32.to_le_bytes() {
-        return None;
-    }
     let mut r = Race::default();
     let mut numbers = Vec::new();
     let mut pos = base + 8;
@@ -78,7 +77,14 @@ fn parse(d: &[u8]) -> Option<Race> {
             let id = id_bytes(i)?;
             pos = (pos..(pos + 4096).min(head.len())).find(|&j| {
                 head.get(j..j + 2) == Some(&id)
-                    && number(head, j + 2).is_some_and(|n| (1..512).contains(&n))
+                    && number(head,j+2).is_some_and(|len| len<512)
+                    // Empty team names occur online. Check all three strings
+                    // and the race number to reject incidental ID bytes.
+                    && {
+                        let mut p=j+2;
+                        (0..3).all(|_|string(head,&mut p).is_some())
+                          && number(head,p).is_some_and(|n|(1..=99999).contains(&n))
+                    }
             })? + 2;
         }
         let team = string(head, &mut pos)?;
@@ -233,7 +239,12 @@ pub fn read(path: &str) -> Result<Race, String> {
     r.title = if r.title.is_empty() {
         file.into_owned()
     } else {
-        format!("{} · {file}", r.title)
+        let phase = match file.split('_').nth(2) {
+            Some("Q") => "Qualifying · ",
+            Some("R") => "Race · ",
+            _ => "",
+        };
+        format!("{} · {phase}{file}", r.title)
     };
     Ok(r)
 }
