@@ -749,7 +749,7 @@ fn wait_rewind(acc: &AccClient, before_ms: f32, timeout: Duration, c: &AtomicBoo
     while start.elapsed() < timeout {
         check_cancel(c)?;
         let rt = acc.snapshot().realtime;
-        if rt.replay_playing && rt.replay_session_time_ms < before_ms {
+        if rt.replay_playing && rt.current_time_ms() < before_ms {
             return Ok(true);
         }
         thread::sleep(Duration::from_millis(10));
@@ -769,7 +769,7 @@ fn wait_replay_time(
     while start.elapsed() < timeout {
         check_cancel(c)?;
         let rt = acc.snapshot().realtime;
-        if rt.replay_playing && rt.replay_session_time_ms >= target_ms {
+        if rt.replay_playing && rt.current_time_ms() >= target_ms {
             return Ok(true);
         }
         thread::sleep(Duration::from_millis(10));

@@ -21,6 +21,11 @@ fn position(s: &AccState) -> Result<f32, String> {
     {
         return Err("Open the replay and check the ACC connection and command password.".into());
     }
+    if let Some(duration) = rt.file_duration_ms {
+        return rt
+            .file_position(duration)
+            .ok_or_else(|| "Replay remaining time unavailable".into());
+    }
     if !rt.replay_session_time_ms.is_finite() || rt.replay_session_time_ms < 0. {
         return Err("Invalid replay clock".into());
     }
@@ -141,9 +146,13 @@ fn via_bar(acc: &AccClient, target: f32, cfg: &Config, c: &AtomicBool) -> Result
     if !pause_replay(acc, &cfg.key_play_pause, true, gap, y, c)? {
         return Err("Could not pause ACC. Check the Play/Pause binding.".into());
     }
+    let duration = acc.snapshot().realtime.file_duration_ms;
     let mut selected = None;
     let at = approach(position(&acc.snapshot())?, target, |button, before| {
         guard(c)?;
+        if acc.snapshot().realtime.file_duration_ms != duration {
+            return Err("Replay changed during jump".into());
+        }
         if selected != Some(button) {
             if !bar::goto(button, gap, y) {
                 return Err("ACC replay bar unavailable".into());
@@ -301,5 +310,39 @@ fn saved_replay_uses_keyboard() {
     s.realtime.replay_playing = true;
     assert!(keyboard(ReplayMode::Auto, &s));
     assert!(!keyboard(ReplayMode::Api, &s));
+    assert!(position(&s).is_err());
+}
+
+#[test]
+fn saved_replay_positions_ignore_session_countdown_and_reset() {
+    let mut s = AccState::default();
+    s.connected = true;
+    s.realtime.received = Some(Instant::now());
+    s.realtime.replay_playing = true;
+    s.realtime.file_duration_ms = Some(423874.);
+    s.realtime.session_time_ms = 37000.;
+    s.realtime.replay_session_time_ms = 37000.;
+    s.realtime.replay_remaining_ms = 253874.;
+    assert_eq!(s.realtime.current_time_ms(), 170000.);
+    assert_eq!(position(&s).unwrap(), 170000.);
+    s.realtime.replay_session_time_ms = 0.;
+    s.realtime.replay_remaining_ms = 364874.;
+    let start = position(&s).unwrap();
+    assert_eq!(start, 59000.);
+    let mut presses = 0;
+    let at = approach(start, 146800., |button, _| {
+        assert_eq!(button, bar::PLUS5);
+        presses += 1;
+        s.realtime.replay_remaining_ms -= 5000.;
+        position(&s)
+    })
+    .unwrap();
+    assert_eq!(presses, 17);
+    assert_eq!(at, 144000.);
+    s.realtime.replay_remaining_ms = 277074.;
+    assert_eq!(position(&s).unwrap(), 146800.);
+    s.realtime.replay_remaining_ms = 423874.;
+    assert_eq!(s.realtime.current_time_ms(), 0.);
+    s.realtime.replay_remaining_ms = 0.;
     assert!(position(&s).is_err());
 }

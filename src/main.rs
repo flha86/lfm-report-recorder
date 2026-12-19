@@ -922,6 +922,7 @@ fn take_focus(
 /// ACC only reports the replay time once the replay has played after loading or connecting.
 fn replay_time_unknown(acc: &AccState) -> bool {
     acc.realtime.replay_playing && acc.realtime.current_time_ms() <= 0.0
+        && !acc.realtime.file_duration_ms.is_some_and(|d| acc.realtime.file_position(d).is_some())
 }
 
 fn parse_race_id(s: &str) -> Option<u64> {
@@ -1516,7 +1517,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            theme::subhead(ui, if rt.replay_playing { "Replay position" } else { "Session time" });
+                            theme::subhead(ui, if rt.file_duration_ms.is_some() { "Replay position · file" } else if rt.replay_playing { "ACC time · unverified" } else { "Session time" });
                             ui.label(RichText::new(fmt_time(now_ms)).font(FontId::new(32.0, theme::bold())).color(TEXT));
                             ui.label(
                                 RichText::new(format!("Focus {} · {}", focus_label(acc, rt.focused_car_index), if rt.camera.is_empty() { "–" } else { &rt.camera }))

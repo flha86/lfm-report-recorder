@@ -2,6 +2,10 @@
 
 Version scheme x.y.z: major extensions or design changes increase x, small feature changes y, bug fixes z.
 
+## 0.14.1 – Unreleased
+- Use saved replay duration minus ACC remaining time for preview, markers and recording. Avoid using the race countdown at replay start.
+- Allow one longer full replay on the same track when ACC reports a shorter duration. Require file detection or selection for saved incident jumps.
+
 ## 0.14.0 – Unreleased
 - Detect or browse replays in Record and import drivers with linked LFM names and number corrections.
 - Show the clicked incident and target during jumps. Guard against switching files via instant replay.
