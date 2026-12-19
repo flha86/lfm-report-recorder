@@ -7,7 +7,9 @@ use crate::{
 
 pub fn keyboard(mode: ReplayMode, s: &AccState) -> bool {
     mode == ReplayMode::Keys
-        || (mode == ReplayMode::Auto && s.realtime.replay_playing && s.known_cars() == 0)
+        || (mode == ReplayMode::Auto
+            && s.realtime.replay_playing
+            && (s.realtime.file_duration_ms.is_some() || s.known_cars() == 0))
 }
 
 fn position(s: &AccState) -> Result<f32, String> {
@@ -139,11 +141,16 @@ fn settled(acc: &AccClient, before: f32, c: &AtomicBool) -> Result<f32, String> 
     }
 }
 
-fn via_bar(acc: &AccClient, target: f32, cfg: &Config, c: &AtomicBool) -> Result<f32, String> {
-    let gap = cfg.bar_gap_ms;
-    let y = cfg.free_click_y;
+pub(super) fn via_bar(
+    acc: &AccClient,
+    target: f32,
+    key: &crate::keys::KeyCombo,
+    gap: u64,
+    y: f32,
+    c: &AtomicBool,
+) -> Result<f32, String> {
     guard(c)?;
-    if !pause_replay(acc, &cfg.key_play_pause, true, gap, y, c)? {
+    if !pause_replay(acc, key, true, gap, y, c)? {
         return Err("Could not pause ACC. Check the Play/Pause binding.".into());
     }
     let duration = acc.snapshot().realtime.file_duration_ms;
@@ -167,14 +174,14 @@ fn via_bar(acc: &AccClient, target: f32, cfg: &Config, c: &AtomicBool) -> Result
     // Resume from the preceding five-second step and verify playback crosses the target.
     let toggle = || -> Result<(), String> {
         guard(c)?;
-        if cfg.key_play_pause.is_empty() {
+        if key.is_empty() {
             bar::enter(gap)
-        } else if !cfg.key_play_pause.tap(50) {
+        } else if !key.tap(50) {
             return Err("Invalid Play/Pause key".into());
         }
         Ok(())
     };
-    if cfg.key_play_pause.is_empty() && !bar::goto(bar::PAUSE, gap, y) {
+    if key.is_empty() && !bar::goto(bar::PAUSE, gap, y) {
         return Err("Cannot select Play/Pause".into());
     }
     toggle()?;
@@ -183,6 +190,13 @@ fn via_bar(acc: &AccClient, target: f32, cfg: &Config, c: &AtomicBool) -> Result
         guard(c)?;
         let cur = position(&acc.snapshot())?;
         if cur > at + 15. && cur >= target - 100. {
+            if cur > target + TOLERANCE {
+                return Err(format!(
+                    "Overshot {} at {}",
+                    fmt_time(target),
+                    fmt_time(cur)
+                ));
+            }
             return Ok(cur);
         }
         if started.elapsed() > Duration::from_secs(12)
@@ -204,6 +218,13 @@ pub(super) fn focused(current: i32, idx: u16) -> bool {
 
 /// Switch car without requesting a camera, playback or seek change.
 pub fn focus(acc: &AccClient, idx: u16, cfg: &Config, c: &AtomicBool) -> Result<(), String> {
+    check_cancel(c)?;
+    #[cfg(not(test))]
+    {
+        keys::focus_acc();
+        sleep_cancellable(Duration::from_millis(300), c)?;
+        guard(c)?;
+    }
     let state = acc.snapshot();
     position(&state)?;
     check_cancel(c)?;
@@ -214,8 +235,6 @@ pub fn focus(acc: &AccClient, idx: u16, cfg: &Config, c: &AtomicBool) -> Result<
         return Ok(());
     }
     if cfg.replay_mode != ReplayMode::Api {
-        keys::focus_acc();
-        sleep_cancellable(Duration::from_millis(300), c)?;
         let check = || {
             guard(c)?;
             let s = acc.snapshot();
@@ -282,7 +301,14 @@ pub fn preview(
         if !cfg.use_replay_bar {
             return Err("Enable the replay bar in Settings.".into());
         }
-        via_bar(acc, target, cfg, c)?
+        via_bar(
+            acc,
+            target,
+            &cfg.key_play_pause,
+            cfg.bar_gap_ms,
+            cfg.free_click_y,
+            c,
+        )?
     };
     if (target - actual).abs() > TOLERANCE {
         return Err(format!(
@@ -342,6 +368,16 @@ fn correct_overshoot_and_stop_on_wrong_motion() {
 fn saved_replay_uses_keyboard() {
     let mut s = AccState::default();
     s.realtime.replay_playing = true;
+    assert!(keyboard(ReplayMode::Auto, &s));
+    s.cars.insert(
+        1,
+        crate::acc::AccCar {
+            race_number: 19,
+            ..Default::default()
+        },
+    );
+    assert!(!keyboard(ReplayMode::Auto, &s));
+    s.realtime.file_duration_ms = Some(423874.);
     assert!(keyboard(ReplayMode::Auto, &s));
     assert!(!keyboard(ReplayMode::Api, &s));
     assert!(position(&s).is_err());

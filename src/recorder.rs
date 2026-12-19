@@ -762,24 +762,57 @@ fn wait_rewind(acc: &AccClient, before_ms: f32, timeout: Duration, c: &AtomicBoo
     Ok(false)
 }
 
-/// Waits until the replay time reaches `target_ms`. Returns false on timeout
-/// (e.g. if ACC reports no replay time) – then it falls back to the wall clock.
+/// No wall-clock substitute: a paused replay would produce a still image.
 fn wait_replay_time(
     acc: &AccClient,
     target_ms: f32,
     timeout: Duration,
     c: &AtomicBool,
-) -> Result<bool, String> {
+) -> Result<(), String> {
+    wait_with_recovery(acc,target_ms,timeout,c,None)
+}
+
+fn wait_with_recovery(
+    acc: &AccClient,
+    target_ms: f32,
+    timeout: Duration,
+    c: &AtomicBool,
+    mut recover: Option<&mut dyn FnMut(f32) -> Result<(), String>>,
+) -> Result<(), String> {
+    let mut deadline = Instant::now()+timeout;
     let start = Instant::now();
-    while start.elapsed() < timeout {
+    let mut last_motion = start;
+    let initial = acc.snapshot().realtime;
+    let mut last = initial.current_time_ms();
+    loop {
         check_cancel(c)?;
         let rt = acc.snapshot().realtime;
-        if rt.replay_playing && rt.current_time_ms() >= target_ms {
-            return Ok(true);
+        if !rt.replay_playing || rt.file_duration_ms != initial.file_duration_ms {
+            return Err("Replay ended or changed during recording".into());
         }
-        thread::sleep(Duration::from_millis(10));
+        let now = rt.current_time_ms();
+        if now >= target_ms {
+            return Ok(());
+        }
+        if now > last + 10. {
+            last = now;
+            last_motion = Instant::now();
+        }
+        if last_motion.elapsed() >= Duration::from_millis(1200) {
+            if let Some(resume) = recover.take() {
+                let before = Instant::now();
+                resume(now)?;
+                last_motion = Instant::now();
+                deadline += before.elapsed();
+                continue;
+            }
+            return Err(format!("Replay stalled at {} before {}. Check ACC playback and Play/Pause settings.", fmt_time(now), fmt_time(target_ms)));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("Replay only reached {} before timeout. Target {}.",fmt_time(now),fmt_time(target_ms)));
+        }
+        sleep_cancellable(Duration::from_millis(20), c)?;
     }
-    Ok(false)
 }
 
 fn run(
@@ -953,15 +986,20 @@ fn run(
                             fmt_time(replay_from)
                         ));
                     }
-                    if acc.snapshot().realtime.current_time_ms() > replay_from + 1000.0 {
-                        // Rewind in the paused replay: otherwise it keeps playing (for a blue flag at
-                        // increased speed) and needs many more "−5 Seconds". It is resumed afterwards.
-                        if !pause_replay(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, c)? {
-                            log("  ⚠ Could not pause the replay before rewinding".into());
+                    if plan.speed_steps == 0 && !view.f7 {
+                        // Use the verified preview seek. It already resumes playback.
+                        jump::via_bar(acc, replay_from, &plan.key_play_pause, plan.bar_gap_ms, plan.free_click_y, c)?;
+                    } else {
+                        if acc.snapshot().realtime.current_time_ms() > replay_from + 1000.0 {
+                            // Rewind in the paused replay: otherwise it keeps playing (for a blue flag at
+                            // increased speed) and needs many more "−5 Seconds". It is resumed afterwards.
+                            if !pause_replay(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, c)? {
+                                log("  ⚠ Could not pause the replay before rewinding".into());
+                            }
                         }
-                    }
-                    if !rewind_by_bar(acc, replay_from, plan.bar_gap_ms, plan.free_click_y, c)? {
-                        return Err(format!("ACC did not jump back to the start point {}", fmt_time(replay_from)));
+                        if !rewind_by_bar(acc, replay_from, plan.bar_gap_ms, plan.free_click_y, c)? {
+                            return Err(format!("ACC did not jump back to the start point {}", fmt_time(replay_from)));
+                        }
                     }
                     // Set the navigation camera again (the bar can change it)
                     if has_nav {
@@ -988,7 +1026,9 @@ fn run(
                 keys::click_free_area(plan.free_click_y);
                 sleep_cancellable(Duration::from_millis(300), c)?;
             } else {
-                ensure_playing(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, log, c)?;
+                if !use_sequence || plan.speed_steps > 0 || view.f7 {
+                    ensure_playing(acc, &plan.key_play_pause, plan.use_bar, plan.bar_gap_ms, plan.free_click_y, log, c)?;
+                }
                 if plan.speed_steps > 0 && !speed_applied {
                     // Blue flag: speed up playback (the guideline allows it here).
                     // Saved replay: once for all views; live: per view, then straight back to ×1.
@@ -1033,9 +1073,7 @@ fn run(
             if tab_lead_ms > 0.0 {
                 // Standings section: recording starts the TAB duration before the clip
                 let tab_start = start_ms - tab_lead_ms;
-                if !wait_replay_time(acc, tab_start, Duration::from_secs_f32(plan.preroll_s + 6.0), c)? {
-                    log("  ⚠ Start point not reached – is the replay not playing?".into());
-                }
+                wait_replay_time(acc, tab_start, Duration::from_secs_f32(plan.preroll_s + 6.0), c)?;
                 obs.start_record()?;
                 recording = true;
                 just_started = true;
@@ -1060,16 +1098,10 @@ fn run(
                 } else {
                     keys::key_up(keys::SCAN_TAB);
                 }
-                let shown = shown?;
-                if !shown {
-                    log("  ⚠ Replay time did not advance during the standings".into());
-                }
+                shown?;
             }
 
-            let synced = wait_replay_time(acc, start_ms, Duration::from_secs_f32(plan.preroll_s + 6.0), c)?;
-            if !synced {
-                log("  ⚠ Start point not reached – is the replay not playing?".into());
-            }
+            wait_replay_time(acc, start_ms, Duration::from_secs_f32(plan.preroll_s + 6.0), c)?;
 
             // Start or resume the recording
             if just_started {
@@ -1087,14 +1119,23 @@ fn run(
 
             // Wait until the end of the clip
             let clip_wall = Duration::from_secs_f32((end_ms - start_ms) / 1000.0 + 3.0);
-            let reached = if synced {
-                wait_replay_time(acc, end_ms, clip_wall, c)?
+            if use_sequence && plan.speed_steps == 0 && !view.f7 {
+                let mut resume = |at: f32| {
+                    check_cancel(c)?;
+                    let rt = acc.snapshot().realtime;
+                    if !keys::acc_foreground() || !rt.received.is_some_and(|t| t.elapsed() < Duration::from_millis(800)) {
+                        return Err("Replay stalled. ACC lost focus or stopped sending updates.".into());
+                    }
+                    if rt.current_time_ms() > at + 10. { return Ok(()); }
+                    log(format!("Replay paused at {}. Pausing OBS and resuming ACC once.",fmt_time(at)));
+                    obs.pause_record()?;
+                    jump::via_bar(acc, at, &plan.key_play_pause, plan.bar_gap_ms, plan.free_click_y, c)?;
+                    keys::click_free_area(plan.free_click_y);
+                    obs.resume_record()
+                };
+                wait_with_recovery(acc,end_ms,clip_wall,c,Some(&mut resume))?;
             } else {
-                sleep_cancellable(Duration::from_secs_f32((end_ms - start_ms) / 1000.0), c)?;
-                true
-            };
-            if !reached {
-                log("  ⚠ End of replay clip not detected – continuing".into());
+                wait_replay_time(acc, end_ms, clip_wall, c)?;
             }
             let last = step == total_steps;
             // Live replay with speed: back to ×1 before the instant replay ends, otherwise the replay breaks.
@@ -1243,6 +1284,10 @@ mod sim {
     }
 
     fn fake_acc() -> u16 {
+        simulated_acc(false)
+    }
+
+    fn simulated_acc(freeze:bool) -> u16 {
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = sock.local_addr().unwrap().port();
         sock.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
@@ -1305,6 +1350,7 @@ mod sim {
                 if let Some(to) = peer {
                     let t = replay_base
                         + Instant::now().saturating_duration_since(replay_t0).as_secs_f32() * 1000.0;
+                    let t = if freeze { t.min(replay_base + 2200.) } else { t };
                     let mut p = vec![2u8];
                     p.extend_from_slice(&[0, 0, 0, 0, 1, 1]);
                     p.extend_from_slice(&t.to_le_bytes());
@@ -1397,8 +1443,17 @@ mod sim {
 
     #[test]
     fn full_sequence() {
+        run_sequence(false);
+    }
+
+    #[test]
+    fn stalled_recording_stops_obs_before_next_view() {
+        run_sequence(true);
+    }
+
+    fn run_sequence(freeze:bool) {
         let obs_calls = Arc::new(Mutex::new(Vec::new()));
-        let acc_port = fake_acc();
+        let acc_port = simulated_acc(freeze);
         let obs_port = fake_obs(obs_calls.clone());
         let acc = AccClient::connect(&AccConfig {
             host: "127.0.0.1".into(),
@@ -1464,6 +1519,14 @@ mod sim {
         let g = job.progress.lock_ok();
         for l in &g.log {
             println!("{l}");
+        }
+        if freeze {
+            let calls = obs_calls.lock_ok();
+            assert!(g.error.as_deref().is_some_and(|msg|msg.contains("Replay stalled")), "{:?}",g.error);
+            assert!(calls.iter().any(|s|s.ends_with("StartRecord")));
+            assert!(calls.last().unwrap().ends_with("StopRecord"));
+            assert_eq!(g.step,1);
+            return;
         }
         assert_eq!(g.output_path.as_deref(), Some("C:/Videos/test.mkv"));
         assert!(!g.log.iter().any(|l| l.contains("⚠")), "synchronisation failed");

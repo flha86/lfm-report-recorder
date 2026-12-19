@@ -2223,7 +2223,7 @@ impl App {
                             ui.selectable_value(&mut self.cfg.replay_mode, ReplayMode::Api, "Direct ACC commands only");
                         });
                     if self.cfg.replay_mode == ReplayMode::Auto && acc.connected {
-                        let detected = acc.realtime.replay_playing && acc.known_cars() == 0;
+                        let detected = recorder::jump::keyboard(self.cfg.replay_mode, acc);
                         ui.label(RichText::new(if detected { "→ saved replay: keyboard" } else { "→ session: direct commands" }).size(13.0).color(MUTED));
                     }
                 });
