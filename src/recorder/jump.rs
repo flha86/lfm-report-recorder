@@ -198,6 +198,40 @@ fn via_bar(acc: &AccClient, target: f32, cfg: &Config, c: &AtomicBool) -> Result
     }
 }
 
+pub(super) fn focused(current: i32, idx: u16) -> bool {
+    current >= 0 && matches!(current.abs_diff(i32::from(idx)), 0 | 1000)
+}
+
+/// Switch car without requesting a camera, playback or seek change.
+pub fn focus(acc: &AccClient, idx: u16, cfg: &Config, c: &AtomicBool) -> Result<(), String> {
+    let state = acc.snapshot();
+    position(&state)?;
+    check_cancel(c)?;
+    if focused(state.realtime.focused_car_index, idx) {
+        return Ok(());
+    }
+    if cfg.replay_mode != ReplayMode::Keys && focus_car(acc, idx, None, c)?.is_some() {
+        return Ok(());
+    }
+    if cfg.replay_mode != ReplayMode::Api {
+        keys::focus_acc();
+        sleep_cancellable(Duration::from_millis(300), c)?;
+        let check = || {
+            guard(c)?;
+            let s = acc.snapshot();
+            position(&s)?;
+            if s.realtime.file_duration_ms != state.realtime.file_duration_ms {
+                return Err("Replay changed during focus switch".into());
+            }
+            Ok(())
+        };
+        if focus_by_bar_checked(acc, idx, false, cfg.bar_gap_ms, c, check)? {
+            return Ok(());
+        }
+    }
+    Err(format!("ACC did not confirm focus on car index {idx}"))
+}
+
 pub fn preview(
     acc: &AccClient,
     ms: i32,
@@ -345,4 +379,13 @@ fn saved_replay_positions_ignore_session_countdown_and_reset() {
     assert_eq!(s.realtime.current_time_ms(), 0.);
     s.realtime.replay_remaining_ms = 0.;
     assert!(position(&s).is_err());
+}
+
+#[test]
+fn focus_matches_acc_index_variants_but_never_unknown() {
+    assert!(focused(1001, 1));
+    assert!(focused(19, 19));
+    assert!(focused(1, 1001));
+    assert!(!focused(-1, 999));
+    assert!(!focused(19, 20));
 }
