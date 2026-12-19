@@ -2,6 +2,10 @@
 
 Version scheme x.y.z: major extensions or design changes increase x, small feature changes y, bug fixes z.
 
+## 0.14.0 – Unreleased
+- Detect or browse replays in Record and import drivers with linked LFM names and number corrections.
+- Show the clicked incident and target during jumps. Guard against switching files via instant replay.
+
 ## 0.13.1 – Unreleased
 - Jump to the incident or ten seconds before it. Verify the replay clock and correct overshoot.
 - Refresh ACC track data on replay entry, show nearby files on failed detection and exclude highlights from automatic selection.

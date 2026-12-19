@@ -1368,6 +1368,8 @@ impl App {
 
         // -------------------------------------------------------- 1 Driver list
         theme::section(ui, "1", "Driver list", |ui| {
+            ui.add_enabled_ui(!running, |ui| self.record_replay(ui, acc));
+            ui.separator();
             theme::field_label(ui, "LFM session ID or link · split");
             ui.horizontal_wrapped(|ui| {
                 let w = (ui.available_width() - 260.0).clamp(160.0, 360.0);
@@ -1383,7 +1385,7 @@ impl App {
                 let busy = self.acc_list_pending.is_some();
                 if ui
                     .add_enabled(acc.connected && !busy, egui::Button::new("Load car list from ACC replay"))
-                    .on_hover_text("Reads race numbers and driver names directly from ACC. In saved replays ACC sends no list – assign the cars below with \"Take focus\" instead.")
+                    .on_hover_text("Reads race numbers and driver names directly from ACC. For saved replays use the file scanner above or \"Take focus\" instead.")
                     .on_disabled_hover_text("Connect to ACC and load a replay first")
                     .clicked()
                 {
