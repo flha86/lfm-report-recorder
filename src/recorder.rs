@@ -213,6 +213,7 @@ fn change_speed(steps: u32, faster: bool, gap_ms: u64, free_click_y: f32, attemp
 
 #[derive(Default)]
 pub struct Progress {
+    pub(crate) start_notice: Option<Instant>,
     pub running: bool,
     pub current: String,
     pub step: usize,
@@ -229,6 +230,13 @@ pub struct Progress {
     pub error: Option<String>,
 }
 
+impl Progress {
+    pub fn show_start_notice(&self, now: Instant) -> bool {
+        self.running && !self.dry_run && self.prompt.is_none()
+            && self.start_notice.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(4))
+    }
+}
+
 pub struct Job {
     pub progress: Arc<Mutex<Progress>>,
     pub cancel: Arc<AtomicBool>,
@@ -238,6 +246,7 @@ impl Job {
     pub fn start(plan: Plan, acc: Arc<AccClient>) -> Job {
         let progress = Arc::new(Mutex::new(Progress {
             running: true,
+            start_notice: (!plan.dry_run).then(Instant::now),
             steps: plan.views.len() * plan.segments.len(),
             dry_run: plan.dry_run,
             ..Default::default()
@@ -1102,6 +1111,9 @@ fn run(
                 }
             }
 
+            // Dismiss before waiting for the first OBS start (including standings).
+            // Never delay the replay just to display a notification.
+            p.lock_ok().start_notice = None;
             let saved = use_sequence && plan.speed_steps == 0 && !view.f7;
             let (capture, view_start) = capture_window(start_ms, tab_lead_ms, saved);
             let wait = || {
@@ -1739,4 +1751,23 @@ fn retry_late_view_before_obs_only_once() {
     assert!(await_capture(273000., || Ok(274000.), |_| { retries+=1; Ok(()) }).is_err());
     assert_eq!(retries, 1);
     assert!(await_capture(273000., || Err("Cancelled".into()), |_| panic!()).is_err());
+}
+
+#[test]
+fn start_notice_only_during_initial_recording_setup() {
+    let now = Instant::now();
+    let mut p = Progress { running: true, start_notice: Some(now), ..Default::default() };
+    assert!(p.show_start_notice(now + Duration::from_secs(3)));
+    assert!(!p.show_start_notice(now + Duration::from_secs(4)));
+    p.dry_run = true;
+    assert!(!p.show_start_notice(now));
+    p.dry_run = false;
+    p.prompt = Some("F7".into());
+    assert!(!p.show_start_notice(now));
+    p.prompt = None;
+    p.running = false;
+    assert!(!p.show_start_notice(now));
+    p.running = true;
+    p.start_notice = None;
+    assert!(!p.show_start_notice(now));
 }
