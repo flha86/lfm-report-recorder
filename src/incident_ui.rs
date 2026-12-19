@@ -16,6 +16,7 @@ struct Pending {
 pub struct Manager {
     data: Archive,
     editor: crate::link_ui::Editor,
+    jump_label: String,
     jump: Option<(Arc<std::sync::atomic::AtomicBool>, Receiver<String>)>,
     log: server::ServerLog,
     paused: Option<(u16, u16, u8)>,
@@ -37,6 +38,89 @@ pub struct Manager {
     selected: Vec<usize>,
 }
 impl Manager {
+    fn replay_controls(&mut self, ui: &mut egui::Ui, acc: &AccState) {
+        let m = self;
+        let mut enabled = !m.data.disable_replay_detection;
+        if ui
+            .checkbox(
+                &mut enabled,
+                "Detect and scan the current ACC replay automatically",
+            )
+            .changed()
+        {
+            m.data.disable_replay_detection = !enabled;
+            m.attempted = false;
+            config::save_incidents(&m.data);
+        }
+        if enabled && acc.realtime.replay_playing && m.observed.is_none() {
+            ui.label("Replay detected. Waiting for track and replay duration from ACC.");
+        }
+        if !m.detection.is_empty() {
+            ui.label(&m.detection);
+        }
+        if enabled && !m.suggestions.is_empty() && m.active.is_none() {
+            let mut selected = None;
+            for (p, t) in &m.suggestions {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                if ui
+                    .button(format!("Open {name} · {t:.2} s"))
+                    .on_hover_text(p.display().to_string())
+                    .clicked()
+                {
+                    selected = Some(p.clone());
+                }
+            }
+            if let Some(p) = selected {
+                m.begin_scan(Some(p), None);
+            }
+        }
+        if m.scan.is_some() {
+            ui.spinner();
+            ui.label("Checking replay…");
+        } else if m.active.is_none() {
+            ui.horizontal_wrapped(|ui| {
+                let mut start = false;
+                if ui.button("Browse…").clicked() {
+                    let dir = if m.data.replay_folder.is_empty() {
+                        replay_files::standard().unwrap_or_default()
+                    } else {
+                        PathBuf::from(&m.data.replay_folder)
+                    };
+                    match replay_files::browse(&dir) {
+                        Ok(Some(path)) => {
+                            m.path = path;
+                            start = true;
+                        }
+                        Ok(None) => {}
+                        Err(e) => m.notice = e,
+                    }
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut m.path)
+                        .hint_text("Replay file (optional)")
+                        .desired_width(300.),
+                );
+                if start
+                    || ui
+                        .add_enabled(!m.path.is_empty(), egui::Button::new("Scan replay"))
+                        .clicked()
+                {
+                    m.begin_scan(Some(PathBuf::from(m.path.trim().trim_matches('"'))), None);
+                }
+                if enabled && acc.realtime.replay_playing && ui.button("Detect again").clicked() {
+                    m.track_requested = false;
+                    m.attempted = false;
+                }
+            });
+        }
+    }
+    fn current_replay(&self) -> Option<&Race> {
+        let key = self.loaded.as_ref()?;
+        self.data
+            .races
+            .get(self.race)
+            .filter(|r| self.scan.is_none() && r.replay_file.as_ref() == Some(key))
+    }
     fn begin_scan(&mut self, manual: Option<PathBuf>, clock: Option<Clock>) {
         let mut roots: Vec<_> = replay_files::standard().into_iter().collect();
         if !self.data.replay_folder.is_empty() {
@@ -57,6 +141,7 @@ impl Manager {
             clock: clock.clone(),
         });
         self.attempted = true;
+        self.loaded = None;
         self.detection = "Looking for replay…".into();
         std::thread::spawn(move || {
             let result = (|| {
@@ -220,7 +305,8 @@ impl Manager {
             Err(_) => {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.spinner();
-                    ui.heading("Seeking incident · keep ACC in focus");
+                    ui.heading(&self.jump_label);
+                    ui.label("Keep ACC in focus");
                     if ui.button("Cancel jump (F9)").clicked() {
                         self.cancel_jump()
                     }
@@ -291,7 +377,108 @@ fn number(ui: &mut egui::Ui, label: &str, n: &mut i32) -> bool {
     ui.label(label);
     ui.add(egui::DragValue::new(n).range(0..=99999)).changed()
 }
+type JumpRequest = (i32, recorder::jump::Destination, String);
+
+fn jump_buttons(
+    ui: &mut egui::Ui,
+    id: usize,
+    ms: i32,
+    ready: bool,
+    jump: &mut Option<JumpRequest>,
+) {
+    use recorder::jump::Destination;
+    for (label, destination) in [
+        ("Jump to Incident", Destination::Incident),
+        ("Jump −10s", Destination::LeadIn),
+    ] {
+        let target = destination.target(ms);
+        let response = ui
+            .push_id(label, |ui| {
+                ui.add_enabled(ready && target.is_ok(), egui::Button::new(label))
+            })
+            .inner;
+        let Ok(target) = target else { continue };
+        let description = format!("Incident #{} · target {}", id + 1, fmt_time(target));
+        let response = response.on_hover_text(&description);
+        if response.clicked()
+            && response
+                .interact_pointer_pos()
+                .is_none_or(|p| response.rect.contains(p))
+        {
+            jump.get_or_insert((ms, destination, description));
+        }
+    }
+}
+
+fn replay_list(r: &Race, track: &str) -> (LfmSession, Option<i32>) {
+    let linked = r.entry.key.is_some();
+    let number = |n| if linked { r.entry.report(n) } else { n };
+    let mut drivers: Vec<_> = r
+        .names
+        .iter()
+        .map(|(&n, name)| LfmDriver {
+            race_number: number(n),
+            first_name: r.entry.name(n).unwrap_or(name).to_owned(),
+            ..Default::default()
+        })
+        .collect();
+    drivers.sort_by_key(|d| d.race_number);
+    let me = r.names.contains_key(&r.me).then(|| number(r.me));
+    let (race_id, split) = r.entry.key.unwrap_or((0, 1));
+    (
+        LfmSession {
+            race_id,
+            split,
+            split_count: split,
+            event_name: r.title.clone(),
+            track_name: track.into(),
+            drivers,
+            ..Default::default()
+        },
+        me,
+    )
+}
 impl App {
+    pub fn record_replay(&mut self, ui: &mut egui::Ui, acc: &AccState) {
+        self.manager.replay_controls(ui, acc);
+        let Some(r) = self.manager.current_replay() else {
+            return;
+        };
+        ui.label(&r.title);
+        if r.conflict() {
+            ui.label("Resolve duplicate numbers in Incidents first.");
+            return;
+        }
+        let import = ui.add_enabled(
+            !r.names.is_empty() && self.lfm_rx.is_none(),
+            egui::Button::new(format!("Use {} replay drivers", r.names.len())),
+        );
+        let tip = "Replaces the current driver list, roles and manual assignments. Uses linked LFM names where available.";
+        if import.on_hover_text(tip).clicked() {
+            let (session, me) = replay_list(r, &acc.track_name);
+            let mut fields = r.title.split(" · ");
+            let id = fields
+                .next()
+                .and_then(|v| v.strip_prefix("LFM "))
+                .and_then(|v| v.parse::<u64>().ok());
+            let split = fields
+                .next()
+                .and_then(|v| v.strip_prefix("Split "))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1);
+            if let Some((id, split)) = r.entry.key.or_else(|| id.map(|id| (id, split))) {
+                self.race_id_input = id.to_string();
+                self.split = split;
+            } else {
+                self.race_id_input.clear();
+                self.split = 1;
+            }
+            self.acc_list_pending = None;
+            self.apply_session(session, me);
+            self.lfm_status = "Using drivers from the replay".into();
+        }
+    }
+
     pub fn poll_incidents(&mut self, ctx: &egui::Context) {
         let m = &mut self.manager;
         let pressed = m.f8.as_ref().is_some_and(|rx| rx.try_iter().count() > 0);
@@ -415,79 +602,7 @@ impl App {
         ui.label(
             "Stop live capture pauses this session. Disable auto capture to prevent future starts.",
         );
-        let mut enabled = !m.data.disable_replay_detection;
-        if ui
-            .checkbox(
-                &mut enabled,
-                "Detect and scan the current ACC replay automatically",
-            )
-            .changed()
-        {
-            m.data.disable_replay_detection = !enabled;
-            m.attempted = false;
-            config::save_incidents(&m.data);
-        }
-        if enabled && acc.realtime.replay_playing && m.observed.is_none() {
-            ui.label("Replay detected. Waiting for track and replay duration from ACC.");
-        }
-        if !m.detection.is_empty() {
-            ui.label(&m.detection);
-        }
-        if enabled && !m.suggestions.is_empty() && m.active.is_none() {
-            let mut selected = None;
-            for (p, t) in &m.suggestions {
-                let name = p.file_name().unwrap_or_default().to_string_lossy();
-                if ui
-                    .button(format!("Open {name} · {t:.2} s"))
-                    .on_hover_text(p.display().to_string())
-                    .clicked()
-                {
-                    selected = Some(p.clone());
-                }
-            }
-            if let Some(p) = selected {
-                m.begin_scan(Some(p), None);
-            }
-        }
-        if m.scan.is_some() {
-            ui.spinner();
-            ui.label("Checking replay…");
-        } else if m.active.is_none() {
-            ui.horizontal_wrapped(|ui| {
-                let mut start = false;
-                if ui.button("Browse…").clicked() {
-                    let dir = if m.data.replay_folder.is_empty() {
-                        replay_files::standard().unwrap_or_default()
-                    } else {
-                        PathBuf::from(&m.data.replay_folder)
-                    };
-                    match replay_files::browse(&dir) {
-                        Ok(Some(path)) => {
-                            m.path = path;
-                            start = true;
-                        }
-                        Ok(None) => {}
-                        Err(e) => m.notice = e,
-                    }
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut m.path)
-                        .hint_text("Replay file (optional)")
-                        .desired_width(300.),
-                );
-                if start
-                    || ui
-                        .add_enabled(!m.path.is_empty(), egui::Button::new("Scan replay"))
-                        .clicked()
-                {
-                    m.begin_scan(Some(PathBuf::from(m.path.trim().trim_matches('"'))), None);
-                }
-                if enabled && acc.realtime.replay_playing && ui.button("Detect again").clicked() {
-                    m.track_requested = false;
-                    m.attempted = false;
-                }
-            });
-        }
+        m.replay_controls(ui, acc);
         ui.colored_label(WARN, &m.notice);
         if let Some(id) = m.delete {
             let race = &m.data.races[m.race];
@@ -739,6 +854,21 @@ impl App {
             .as_ref()
             .is_some_and(|j| j.progress.lock_ok().running);
         let ready = idle && fresh(acc) && !acc.readonly && acc.realtime.replay_playing;
+        // ACC instant replay can replace a saved file with the end of the live session.
+        let wrong_file = r.replay_file.is_some() && m.loaded.is_some() && r.replay_file != m.loaded;
+        let needs_bar = r.replay_file.is_some()
+            && (!self.cfg.use_replay_bar || self.cfg.replay_mode == ReplayMode::Api);
+        let jump_ready = ready && !wrong_file && !needs_bar;
+        if wrong_file {
+            ui.colored_label(
+                WARN,
+                "Different replay detected. Select the matching session before jumping.",
+            );
+        }
+        if needs_bar {
+            ui.colored_label(WARN,"Saved replay jumps require Automatic or Keyboard mode with the replay bar enabled.");
+        }
+
         if !ready {
             theme::hint(
                 ui,
@@ -798,12 +928,10 @@ impl App {
                                             .changed();
                                     }
                                 });
-                            use recorder::jump::Destination;
-                            for (label,destination) in [("Jump to Incident",Destination::Incident),("Jump −10s",Destination::LeadIn)] {
-                                let ms=i.ms.saturating_add(r.offset_ms);
-                                if ui.add_enabled(ready,egui::Button::new(label))
-                                    .on_hover_text(format!("Replay target {}",fmt_time(destination.target(ms).unwrap_or_default())))
-                                    .clicked(){jump=Some((ms,destination));}
+                            if let Some(ms)=i.ms.checked_add(r.offset_ms) {
+                                ui.push_id((m.race,car,id,i.ms),|ui|{
+                                    jump_buttons(ui,id,ms,jump_ready,&mut jump);
+                                });
                             }
                             if me>0 && i.cars.contains(&me) {
                                 if let Some(&opponent)=i.cars.iter().find(|&&n|n>0 && n!=me){
@@ -919,14 +1047,15 @@ impl App {
                 }
             }
         }
-        if let (Some((ms, destination)), Some(client)) = (jump, self.acc.clone()) {
+        if let (Some((ms, destination, description)), Some(client)) = (jump, self.acc.clone()) {
             let cfg = self.cfg.clone();
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (tx, rx) = channel();
+            self.manager.jump_label = description.clone();
             self.manager.jump = Some((cancel.clone(), rx));
             std::thread::spawn(move || {
                 let result = recorder::jump::preview(&client, ms, destination, &cfg, &cancel);
-                let _ = tx.send(result.unwrap_or_else(|e| format!("Preview: {e}")));
+                let _ = tx.send(format!("{description} · {}", result.unwrap_or_else(|e| e)));
             });
         }
     }
@@ -983,4 +1112,67 @@ fn report_number_keeps_original_camera() {
     assert_eq!(m.mapped_car(m.replay_number(Some(&s), 27)), Some(1001));
     s.split = 2;
     assert_eq!(m.replay_number(Some(&s), 27), 27);
+}
+
+#[test]
+fn click_filtered_rows_in_both_directions() {
+    let ctx = egui::Context::default();
+    let mut positions = vec![];
+    let frame = |events: Vec<egui::Event>| {
+        let mut jump = None;
+        let mut centers = vec![];
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    for (id, ms) in [(7, 418600), (2, 374000), (14, 900000)] {
+                        let row = ui.horizontal(|ui| {
+                            ui.push_id((0, 969, id, ms), |ui| {
+                                jump_buttons(ui, id, ms, true, &mut jump)
+                            });
+                        });
+                        centers.push(row.response.rect);
+                    }
+                });
+            },
+        );
+        (centers, jump)
+    };
+    positions.extend(frame(vec![]).0);
+    for (row, x, expected) in [(1, 10., 374000.), (0, 10., 418600.), (1, -10., 364000.)] {
+        let rect = positions[row];
+        let pos = egui::pos2(
+            if x > 0. { rect.left() } else { rect.right() } + x,
+            rect.center().y,
+        );
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(pos), press(true)]);
+        let (ms, dest, _) = frame(vec![press(false)]).1.unwrap();
+        assert_eq!(dest.target(ms).unwrap(), expected);
+    }
+}
+
+#[test]
+fn replay_drivers_keep_camera_numbers_and_linked_names() {
+    let mut r = Race::default();
+    r.names.insert(19, "Replay Driver".into());
+    r.me = 19;
+    let (list, me) = replay_list(&r, "misano");
+    assert_eq!(me, Some(19));
+    assert_eq!(full_name(&list.drivers[0]), "Replay Driver");
+    r.entry.key = Some((123456, 2));
+    r.entry.set(19, 18);
+    r.entry.names.insert(18, "Linked Driver".into());
+    let (list, me) = replay_list(&r, "misano");
+    assert_eq!(me, Some(18));
+    assert_eq!(list.drivers[0].race_number, 18);
+    assert_eq!(full_name(&list.drivers[0]), "Linked Driver");
 }
