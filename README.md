@@ -102,7 +102,7 @@ Enter it under **Settings → Drivers & cameras**. Your car is then selected aut
 2. **Driver list:** enter session ID and split → **Load entry list** (without LFM: **Load car list from ACC replay**).
 3. **Involved drivers:** select yourself and the reported driver, if needed third party, cockpit or top view.
 4. **Time window:** choose a mode, scrub the replay to the incident, set the seconds before/after.
-5. **Recording:** check the plan and video length, optionally run a **Start check** or **Dry run** first, then **Start recording** (or **F9** in ACC). Pressing **F9** again cancels the recording.
+5. **Recording:** check the plan and video length, optionally run a **Start check** or **Dry run** first, then **Start recording** (or **F9** in ACC). Pressing **F9** again cancels the recording. A reminder appears over ACC for up to four seconds during setup. Keep ACC in the foreground and avoid mouse and keyboard input until the completion message, unless the recorder prompts you.
 
 The tool brings ACC to the front, shows the standings, plays every view from the start point, controls OBS and pauses the replay at the end.
 The file name and **"Open folder"** appear in the log.

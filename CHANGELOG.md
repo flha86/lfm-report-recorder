@@ -2,6 +2,9 @@
 
 Version scheme x.y.z: major extensions or design changes increase x, small feature changes y, bug fixes z.
 
+## 0.15.4 – Unreleased
+- Show a brief hands-off reminder over ACC during recording setup. The existing overlay setting controls it.
+
 ## 0.15.3 – Unreleased
 - Use the configured pre-roll before each normal view. Default to seven seconds and preserve saved values.
 - Start normal saved replay captures on the preceding whole second, including standings. Retry one late start before starting or resuming OBS. Keep the requested clip end.

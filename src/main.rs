@@ -793,6 +793,7 @@ impl App {
         let plan = self.build_plan(acc_state, dry_run);
         self.cfg.save();
         self.check_result = None;
+        self.f9_flash = None;
         self.job = Some(Job::start(plan, acc));
         self.job_notified = false;
     }
@@ -1218,15 +1219,22 @@ impl App {
 
     /// Small overlay at the top of the screen (always on top, does not take the focus from ACC).
     fn f9_toast(&mut self, ctx: &egui::Context) {
-        let Some((t, msg, ok, toast)) = self.f9_flash.clone() else { return };
-        if !toast || t.elapsed() > Duration::from_millis(2500) {
-            return;
-        }
+        let starting = self.cfg.f9_toast && self.job.as_ref().is_some_and(|job| {
+            !job.cancel.load(std::sync::atomic::Ordering::SeqCst)
+                && job.progress.lock_ok().show_start_notice(Instant::now())
+        });
+        let (msg, ok) = if starting {
+            (String::new(), true)
+        } else {
+            let Some((t, msg, ok, true)) = self.f9_flash.clone() else { return };
+            if t.elapsed() > Duration::from_millis(2500) { return; }
+            (msg, ok)
+        };
         ctx.request_repaint_after(Duration::from_millis(100));
-        let (w, h) = (420.0, 64.0);
+        let (w, h) = if starting { (580.0, 110.0) } else { (420.0, 64.0) };
         let mon = ctx.input(|i| i.viewport().monitor_size).unwrap_or(egui::vec2(1920.0, 1080.0));
         ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("lfmrr_toast"),
+            egui::ViewportId::from_hash_of(("lfmrr_toast", starting)),
             egui::ViewportBuilder::default()
                 .with_title("LFM Report Recorder – F9")
                 .with_decorations(false)
@@ -1238,10 +1246,18 @@ impl App {
                 .with_inner_size([w, h])
                 .with_position([((mon.x - w) / 2.0).max(0.0), 36.0]),
             |ctx, _class| {
-                let color = if ok { ACCENT } else { DANGER };
+                let color = if starting { WARN } else if ok { ACCENT } else { DANGER };
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(theme::BG_DEEP).stroke(egui::Stroke::new(2.0_f32, color)).inner_margin(egui::Margin::symmetric(16, 10)))
                     .show(ctx, |ui| {
+                        if starting {
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new("Recording sequence started").font(FontId::new(19.0, theme::bold())).color(WARN));
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("Keep ACC in the foreground. Do not use the mouse or keyboard until you see “Recording finished”.").size(17.0).color(TEXT));
+                            });
+                            return;
+                        }
                         ui.horizontal_centered(|ui| {
                             ui.label(RichText::new(if ok { "✔" } else { "✖" }).font(FontId::new(26.0, theme::bold())).color(color));
                             ui.add_space(6.0);
@@ -1753,7 +1769,7 @@ impl App {
                         self.f9_pending = 0;
                         if can {
                             start = true;
-                            self.f9_feedback("Starting recording".into(), true, true);
+                            if self.cfg.f9_sound { hotkey::beep(true, self.cfg.f9_volume); }
                         } else {
                             self.f9_feedback("Cannot record – check the notes in the tool".into(), false, true);
                         }
@@ -2001,7 +2017,7 @@ impl App {
             ui.checkbox(&mut self.cfg.hotkey_f9, "Global F9 hotkey (works directly in ACC too)");
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.cfg.f9_sound, "Confirmation sound on F9 and at the end of a recording");
-                ui.checkbox(&mut self.cfg.f9_toast, "Overlay on top of ACC on F9 and at the end of a recording");
+                ui.checkbox(&mut self.cfg.f9_toast, "Show overlays in ACC for F9, recording start and completion");
                 if small_button(ui, "Test").clicked() {
                     self.f9_feedback("Incident 1 marked · 05:12.4 (test)".into(), true, true);
                 }
