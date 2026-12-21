@@ -39,7 +39,7 @@ impl Clock {
     pub fn description(&self) -> String {
         format!("{} · {:.2} s", self.track, self.total)
     }
-    fn track_matches(&self, path: &Path) -> bool {
+    pub fn track_matches(&self, path: &Path) -> bool {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             return false;
         };
@@ -95,11 +95,12 @@ pub struct SearchError {
     pub choices: Vec<(PathBuf, f64)>,
 }
 pub fn locate(clock: &Clock, roots: Vec<PathBuf>) -> Result<PathBuf, SearchError> {
-    let mut dirs: Vec<_> = roots.into_iter().map(|p| (p, 0)).collect();
+    let mut dirs = roots;
+    let mut alternatives = Vec::new();
     let mut visited = std::collections::HashSet::new();
     let mut choices = Vec::new();
     let mut count = 0;
-    while let Some((dir, depth)) = dirs.pop() {
+    while let Some(dir) = dirs.pop() {
         let Ok(root) = dir.canonicalize() else {
             continue;
         };
@@ -112,19 +113,20 @@ pub fn locate(clock: &Clock, roots: Vec<PathBuf>) -> Result<PathBuf, SearchError
         for entry in entries.flatten() {
             let Ok(ty) = entry.file_type() else { continue };
             let p = entry.path();
-            if ty.is_dir() && depth < 6 {
-                dirs.push((p, depth + 1));
+            if ty.is_dir() && !p.is_symlink() {
+                dirs.push(p);
                 continue;
             }
             if !ty.is_file() || !eligible(&p) {
                 continue;
             }
             count += 1;
-            if !clock.track_matches(&p) {
-                continue;
-            }
             if let Some(t) = duration(&p) {
-                choices.push((p, t));
+                if clock.track_matches(&p) {
+                    choices.push((p, t));
+                } else if (t - clock.total).abs() <= 3. {
+                    alternatives.push((p, t));
+                }
             }
         }
     }
@@ -133,6 +135,24 @@ pub fn locate(clock: &Clock, roots: Vec<PathBuf>) -> Result<PathBuf, SearchError
     let matches = choices.iter().take_while(|(_, t)| delta(*t) <= 3.).count();
     if matches == 1 {
         return Ok(choices.remove(0).0);
+    }
+    // ACC can keep reporting the previous circuit even after a reconnect.
+    // Prefer a unique duration match over guessing a pre-green offset.
+    if matches == 0 && !alternatives.is_empty() {
+        if alternatives.len() == 1 {
+            return Ok(alternatives.remove(0).0);
+        }
+        alternatives.sort_by(|a, b| delta(a.1).total_cmp(&delta(b.1)));
+        let message = format!(
+            "ACC {} · {} files on other tracks within 3 s. Select manually.",
+            clock.description(),
+            alternatives.len()
+        );
+        alternatives.truncate(6);
+        return Err(SearchError {
+            message,
+            choices: alternatives,
+        });
     }
     // Before green the reported sum can be shorter than the file. Only
     // infer a longer duration if there is exactly one full replay on track.
@@ -336,7 +356,12 @@ fn paul_ricard_qualifying() {
         track: normalize("Paul Ricard"),
         total: 1007.90,
     };
-    let path = locate(&clock, vec![dir]).unwrap();
+    let path = locate(&clock, vec![dir.clone()]).unwrap();
+    let stale = Clock {
+        track: normalize("Red Bull Ring"),
+        total: 1007.90,
+    };
+    assert_eq!(locate(&stale, vec![dir]).unwrap(), path);
     let race = crate::scan::read(path.to_str().unwrap()).unwrap();
     assert!(
         race.title
@@ -344,4 +369,38 @@ fn paul_ricard_qualifying() {
     );
     assert_eq!(race.names.len(), 32);
     assert_eq!(race.car_ids.len(), 32);
+}
+
+#[test]
+fn stale_track_across_replay_folders() {
+    let root = std::env::temp_dir().join(format!("lfm-stale-{}", std::process::id()));
+    let temp = root.join("Temp");
+    let saved = root.join("saved/LFM/season/series/week/split/qualifying");
+    std::fs::create_dir_all(&temp).unwrap();
+    std::fs::create_dir_all(&saved).unwrap();
+    let write = |p: PathBuf, t: f64| {
+        let mut bytes = [0; 26];
+        bytes[0] = 25;
+        bytes[18..].copy_from_slice(&t.to_le_bytes());
+        std::fs::write(&p, bytes).unwrap();
+        p
+    };
+    let old = write(temp.join("ACC_red_bull_ring.rpy"), 423.87);
+    let clip = write(temp.join("ACC_highlights_spa.rpy"), 1007.9);
+    let paul = write(saved.join("ACC_paul_ricard_mp.rpy"), 1009.69);
+    let c = Clock {
+        track: normalize("Red Bull Ring"),
+        total: 1007.90,
+    };
+    let search = || locate(&c, vec![root.clone(), temp.clone()]);
+    assert_eq!(search().unwrap(), paul);
+    let duplicate = write(root.join("ACC_misano.rpy"), 1008.);
+    assert_eq!(search().unwrap_err().choices.len(), 2);
+    for p in [old, clip, paul, duplicate] {
+        std::fs::remove_file(p).unwrap();
+    }
+    std::fs::remove_dir(temp).unwrap();
+    for d in saved.ancestors().take_while(|d| d.starts_with(&root)) {
+        std::fs::remove_dir(d).unwrap();
+    }
 }

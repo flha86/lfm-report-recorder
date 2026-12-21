@@ -2,6 +2,9 @@
 
 Version scheme x.y.z: major extensions or design changes increase x, small feature changes y, bug fixes z.
 
+## 0.15.6 – Unreleased
+- Search nested replay folders without a depth limit. When no track match fits, accept a unique duration match within three seconds and flag the track mismatch.
+
 ## 0.15.5 – Unreleased
 - Refresh ACC track information during replay playback and discard stale scans when switching sessions or tracks.
 - Support the ACC v25 header layout found in Paul Ricard LFM qualifying.
