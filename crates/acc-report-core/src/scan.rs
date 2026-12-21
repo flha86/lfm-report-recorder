@@ -52,7 +52,77 @@ fn find(d: &[u8], start: usize, pat: &[u8]) -> Option<usize> {
         .position(|w| w == pat)
         .map(|p| p + start)
 }
+#[cfg(test)]
 fn parse(d: &[u8]) -> Option<Race> {
+    parse_session(d, false)
+}
+
+fn distance(a: V, b: V) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+// Outside practice/qualifying only trust a return-to-garage teleport
+// followed by a stationary car. Never
+// treat the starting grid as garages. Require parked neighbours and
+// slow, continuous movement for both cars near the row.
+fn classify(r: &mut Race, numbers: &[i32], tracks: &[Vec<Frame>], starts_in_pits: bool) {
+    let stalls: Vec<_> = tracks
+        .iter()
+        .filter_map(|tr| {
+            if !starts_in_pits {
+                return tr.windows(2).find_map(|pair| {
+                    let (before, after) = (&pair[0], &pair[1]);
+                    if after.t - before.t > 0.15 || distance(before.p, after.p) < 40. {
+                        return None;
+                    }
+                    let end = tr.get(tr.partition_point(|f| f.t < after.t + 3.))?;
+                    (end.t - after.t < 3.2 && distance(after.p, end.p) < 0.5).then_some(after)
+                });
+            }
+            let first = &tr[0];
+            let end = tr.get(tr.partition_point(|f| f.t < first.t + 1.))?;
+            (first.t < 1. && end.t < first.t + 1.2 && distance(first.p, end.p) < 0.5)
+                .then_some(first)
+        })
+        .collect();
+    if stalls.len() < 4 {
+        return;
+    }
+    let slow = |n: i32, t: f64| -> Option<&Frame> {
+        let tr = &tracks[numbers.iter().position(|v| *v == n)?];
+        let k = tr.partition_point(|f| f.t < t);
+        let a = tr.get(k.checked_sub(1)?)?;
+        let b = tr.get(k)?;
+        let dt = b.t - a.t;
+        if dt > 0.15 || distance(a.p, b.p) > dt as f32 * 18. {
+            return None;
+        }
+        let f = if b.t - t < t - a.t { b } else { a };
+        let nearby = stalls
+            .iter()
+            .filter(|s| (s.y - f.y).abs() < 2. && distance(s.p, f.p) < 18.)
+            .collect::<Vec<_>>();
+        nearby
+            .iter()
+            .any(|a| {
+                distance(a.p, f.p) < 12. && {
+                    nearby
+                        .iter()
+                        .any(|b| (5.0..10.).contains(&distance(a.p, b.p)) && dot(a.u, b.u) > 0.96)
+                }
+            })
+            .then_some(f)
+    };
+    for i in &mut r.items {
+        let t = i.ms as f64 / 1000.;
+        if let (Some(a), Some(b)) = (slow(i.cars[0], t), slow(i.cars[1], t)) {
+            i.pit_lane = true;
+            i.suspected_ghost = a.gap(b) < -0.5;
+        }
+    }
+}
+
+fn parse_session(d: &[u8], pits: bool) -> Option<Race> {
     if !d.starts_with(&[25, 0]) {
         return None;
     }
@@ -211,6 +281,8 @@ fn parse(d: &[u8]) -> Option<Race> {
         }
         tracks.push(track);
     }
+    classify(&mut r, &numbers, &tracks, pits);
+    r.pit_scan_done = true;
     r.items.sort_by_key(|i| i.ms);
     r.title = server::lfm(server_name).unwrap_or_else(|| server_name.trim().to_owned());
     Some(r)
@@ -230,9 +302,10 @@ pub fn read(path: &str) -> Result<Race, String> {
     if d.len() as u64 > max {
         return Err("Replay exceeds 512 MiB".into());
     }
-    let mut r =
-        parse(&d).ok_or("Unsupported or incomplete replay (experimental ACC v25 reader)")?;
     let file = p.file_stem().unwrap_or_default().to_string_lossy();
+    let pits = matches!(file.split('_').nth(2), Some("Q" | "P" | "O"));
+    let mut r = parse_session(&d, pits)
+        .ok_or("Unsupported or incomplete replay (experimental ACC v25 reader)")?;
     if r.title.is_empty() {
         r.title = server::lfm(&file).unwrap_or_default()
     }
@@ -260,11 +333,10 @@ fn offline_replay() {
     assert_eq!(r.names.len(), 23);
     assert_eq!(r.car_ids.get(&969), Some(&19));
     for (n, t) in [(111, 374000), (20, 418600)] {
-        assert!(
-            r.items
-                .iter()
-                .any(|i| i.cars.contains(&969) && i.cars.contains(&n) && (i.ms - t).abs() < 500)
-        );
+        assert!(r.items.iter().any(|i| i.cars.contains(&969)
+            && i.cars.contains(&n)
+            && !i.pit_lane
+            && (i.ms - t).abs() < 500));
     }
 }
 
@@ -276,4 +348,68 @@ fn online_practice() {
     assert_eq!(r.car_ids.get(&90), Some(&1001));
     assert!(r.title.contains("#LFMPREU"));
     assert!(r.items.is_empty());
+}
+
+#[test]
+#[ignore = "Set ACC_PAUL_DIR to Paul Ricard qualifying directory"]
+fn paul_pits() {
+    let path = std::fs::read_dir(std::env::var("ACC_PAUL_DIR").unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|s| s == "rpy"))
+        .unwrap();
+    let race = read(path.to_str().unwrap()).unwrap();
+    assert_eq!(race.items.len(), 9);
+    assert!(
+        race.items
+            .iter()
+            .any(|i| i.ms == 8218 && i.pit_lane && i.suspected_ghost)
+    );
+    assert!(race.items.iter().any(|i| i.ms == 19862 && !i.pit_lane));
+    assert_eq!(race.groups(&Default::default())[&0].len(), 4);
+}
+
+#[test]
+fn race_requires_garage_returns_and_slow_motion() {
+    let frame = |x, t| Frame {
+        p: [x, 0.],
+        y: 0.,
+        u: [1., 0.],
+        t,
+    };
+    let mut tracks: Vec<_> = (0..4)
+        .map(|i| {
+            let x = i as f32 * 7.;
+            vec![
+                frame(x, 0.),
+                frame(x, 1.),
+                frame(100., 10.),
+                frame(x, 10.05),
+                frame(x, 13.1),
+            ]
+        })
+        .collect();
+    let mut r = Race::default();
+    r.items.push(Incident {
+        cars: [5, 6],
+        ms: 5050,
+        replay: true,
+        ..Default::default()
+    });
+    tracks.push(vec![frame(6., 5.), frame(7., 5.1)]);
+    tracks.push(vec![frame(6., 5.), frame(7., 5.1)]);
+    let nums = [1, 2, 3, 4, 5, 6];
+    classify(&mut r, &nums, &tracks, false);
+    assert!(r.items[0].pit_lane);
+    r.items[0].pit_lane = false;
+    tracks[5][1].p[0] = 10.;
+    classify(&mut r, &nums, &tracks, false);
+    assert!(!r.items[0].pit_lane);
+    tracks[5][1].p[0] = 7.;
+    for tr in &mut tracks[..4] {
+        tr.truncate(2);
+    }
+    classify(&mut r, &nums, &tracks, false);
+    assert!(!r.items[0].pit_lane);
 }

@@ -161,6 +161,7 @@ impl Manager {
             .data
             .races
             .iter()
+            .filter(|r| r.pit_scan_done)
             .filter_map(|r| r.replay_file.clone())
             .collect();
         let (tx, rx) = channel();
@@ -282,6 +283,9 @@ impl Manager {
                         .iter()
                         .position(|r| r.replay_file.as_ref() == Some(&result.key))
                     {
+                        if let Some(fresh) = result.race.as_ref() {
+                            self.data.races[i].refresh_pit_flags(fresh);
+                        }
                         self.race = i;
                         self.switch();
                     } else if let Some(r) = result.race {
@@ -1002,7 +1006,13 @@ impl App {
         );
         ui.horizontal_wrapped(|ui| {
             let f = &mut m.filter;
-            ui.checkbox(&mut f.mine, "Mine");
+            ui.checkbox(&mut f.mine, "Show only my incidents");
+            let mut exclude=!f.show_pits;
+            ui.checkbox(&mut exclude,"Exclude pit lane contacts").on_hover_text("Estimated from parked cars and garage returns. Uncertain locations remain visible.");
+            f.show_pits=!exclude;
+            ui.add_enabled_ui(exclude,|ui|{ui.checkbox(&mut f.include_ghosts,"Include suspected ghost contacts").on_hover_text("Show deep overlaps even when pit contacts are hidden.");});
+            let hidden=r.items.iter().filter(|i|f.hides_pit(i)).count();
+            if hidden>0{ui.label(format!("{hidden} pit contacts hidden"));}
             ui.checkbox(&mut f.group, "Group by driver");
             ui.checkbox(&mut f.manual, "Manual only");
             number(ui, "Driver #", &mut f.driver);
@@ -1056,6 +1066,8 @@ impl App {
         }
         ui.label("Both jumps focus car A. Focus A / B switches cars without seeking.");
         let me = r.me;
+        m.selected
+            .retain(|&id| r.items.get(id).is_some_and(|i| !m.filter.hides_pit(i)));
         for (car, ids) in r.groups(&m.filter) {
             ui.push_id(car, |ui| {
                 if m.filter.group {
@@ -1074,6 +1086,13 @@ impl App {
                     ui.push_id(id, |ui| {
                         ui.separator();
                         ui.horizontal_wrapped(|ui| {
+                            if i.pit_lane {
+                                ui.label(if i.suspected_ghost {
+                                    "Pit · suspected ghost"
+                                } else {
+                                    "Possible pit contact"
+                                });
+                            }
                             let mut selected = m.selected.contains(&id);
                             if ui
                                 .checkbox(
